@@ -40,8 +40,9 @@ labels everything "unrelated"; that is expected.
 
 ## Running for real
 
-1. `cp .env.example .env`, then set an LLM key (`ANTHROPIC_API_KEY`, or
-   `CHECKER_LLM_PROVIDER=openai` with `OPENAI_API_KEY` and `OPENAI_MODEL`) and `OPENALEX_EMAIL`.
+1. `cp .env.example .env`, set `OPENALEX_EMAIL`, and choose the LLM: a model on your own
+   machine (the default, see below), or `CHECKER_LLM_PROVIDER=anthropic` with
+   `ANTHROPIC_API_KEY`, or `openai` with `OPENAI_API_KEY` and `OPENAI_MODEL`.
 2. Check a conjecture (the source can be a DOI, an arXiv ID or a title):
    ```bash
    checker check "For every finite set X and every nontrivial increasing family F of subsets \
@@ -56,6 +57,36 @@ calls first and refuses runs above `CHECKER_MAX_LLM_CALLS` (default 500).
 
 **Before running at scale:** the Theorem Search API docs state no rate limits or terms of
 use. Email the authors (UW Math AI Lab) first.
+
+## Using a local model (Qwen3-8B)
+
+Any OpenAI-compatible local server works. With [Ollama](https://ollama.com):
+
+```bash
+ollama pull qwen3:8b        # once (skip if you already have it in Ollama)
+ollama serve                # leave running (the desktop app does this for you)
+checker check "Every planar graph is 4-colourable" -v --max-candidates 10
+```
+
+In `.env`: `CHECKER_LLM_PROVIDER=local`, `LOCAL_LLM_URL`, `LOCAL_LLM_MODEL`. Defaults suit
+Ollama (`http://localhost:11434/v1`, `qwen3:8b`). LM Studio: start its server, use
+`http://localhost:1234/v1` and the model name it shows. llama.cpp: `llama-server -m
+<file>.gguf` and `http://localhost:8080/v1`. Raw Hugging Face weights need one of these (or
+vLLM) in front of them.
+
+Things to know:
+- **Speed.** A check makes up to ~31 calls. On a laptop that can take several minutes;
+  `--max-candidates 10` is a good setting for first tries. Responses are cached, so reruns
+  are instant.
+- **Thinking.** Qwen3 "thinks out loud" by default. We switch that off (`/no_think`) for
+  speed and strip any `<think>` text before reading the answer. `LOCAL_LLM_THINKING=1`
+  turns it on: better on subtle cases, several times slower.
+- **Quality.** An 8B model is a much weaker judge than a large API model. The quote check
+  catches invented quotes, but expect more wrong labels, especially `implies` vs `partial`.
+  Use the eval (`python -m eval.run_eval`) and the review tools to measure it before trusting it,
+  and compare against a larger model on the same items when you can.
+- **Not running?** The check stops at once with "no local model server at ..." and how to
+  start one, and the status is `check_failed`.
 
 ## Our own index (first version)
 

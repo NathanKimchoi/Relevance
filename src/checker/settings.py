@@ -32,6 +32,10 @@ class Settings:
     anthropic_model: str = "claude-sonnet-5-5"
     openai_api_key: str = field(default="", repr=False)
     openai_model: str = ""
+    local_url: str = "http://localhost:11434/v1"  # Ollama's default; LM Studio uses :1234
+    local_model: str = "qwen3:8b"
+    local_thinking: bool = False
+    local_timeout: float = 600.0  # seconds per call; a laptop can be slow
     openalex_email: str = ""
     theorem_search_url: str = "https://api.theoremsearch.com"
     theorem_search_mode: str = "graph"
@@ -55,6 +59,10 @@ class Settings:
             anthropic_model=e.get("ANTHROPIC_MODEL") or d.anthropic_model,
             openai_api_key=e.get("OPENAI_API_KEY", ""),
             openai_model=e.get("OPENAI_MODEL", ""),
+            local_url=e.get("LOCAL_LLM_URL") or d.local_url,
+            local_model=e.get("LOCAL_LLM_MODEL") or d.local_model,
+            local_thinking=e.get("LOCAL_LLM_THINKING", "") in ("1", "true", "yes"),
+            local_timeout=float(e.get("LOCAL_LLM_TIMEOUT") or d.local_timeout),
             openalex_email=e.get("OPENALEX_EMAIL", ""),
             theorem_search_url=e.get("THEOREM_SEARCH_URL") or d.theorem_search_url,
             theorem_search_mode=(e.get("THEOREM_SEARCH_MODE") or d.theorem_search_mode).lower(),

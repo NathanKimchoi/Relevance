@@ -24,7 +24,7 @@ from checker.interfaces import (
 )
 from checker.judge.judge import LLMJudge
 from checker.llm.budget import Budget, CountingLLM
-from checker.llm.client import AnthropicClient, OpenAIClient
+from checker.llm.client import AnthropicClient, LocalClient, OpenAIClient
 from checker.offline import FakeHttp, FakeLLM
 from checker.pipeline import Pipeline, PipelineConfig
 from checker.queries import LLMQueryGenerator
@@ -51,7 +51,14 @@ def make_llm(settings: Settings, cache: DiskCache, budget: Budget) -> LLMClient:
             api_key=settings.openai_api_key, model=settings.openai_model,
             cache=cache, budget=budget,
         )
-    raise RuntimeError(f"Unknown CHECKER_LLM_PROVIDER: {settings.llm_provider!r}")
+    if settings.llm_provider == "local":
+        return LocalClient(
+            base_url=settings.local_url, model=settings.local_model,
+            thinking=settings.local_thinking, cache=cache, budget=budget,
+            timeout=settings.local_timeout,
+        )
+    raise RuntimeError(f"Unknown CHECKER_LLM_PROVIDER: {settings.llm_provider!r} "
+                       "(use anthropic, openai or local)")
 
 
 def make_index(settings: Settings, http: HttpClient, index_file: str | Path | None) -> TheoremIndex:

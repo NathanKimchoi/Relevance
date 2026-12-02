@@ -138,8 +138,9 @@ def config_fingerprint(settings: Settings, offline: bool, index_file: str | None
     """Short hash of everything that changes results, so --resume can't mix two setups."""
     parts = {
         "offline": offline, "index_file": index_file or "",
-        "model": settings.anthropic_model if settings.llm_provider == "anthropic"
-        else settings.openai_model,
+        "model": {"anthropic": settings.anthropic_model, "openai": settings.openai_model,
+                  "local": f"{settings.local_model} thinking={settings.local_thinking}"}.get(
+            settings.llm_provider, ""),
         "provider": settings.llm_provider, "prompt": settings.judge_prompt_version,
         "mode": settings.theorem_search_mode, "n_queries": settings.n_queries,
         "max_citing": settings.max_citing_papers, "deps": settings.expand_dependencies,
