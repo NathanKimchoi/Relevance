@@ -30,13 +30,14 @@ import hashlib
 import json
 import math
 import sys
+import time
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from checker.models import Candidate, Conjecture, Evidence, Status, Work
-from checker.pipeline import LABEL_ORDER, Pipeline
+from checker.pipeline import LABEL_ORDER, Pipeline, PipelineConfig
 from checker.settings import Settings, load_dotenv
 from checker.text import normalise_title, parse_arxiv_id, parse_doi
 from checker.wiring import build_pipeline
@@ -325,13 +326,19 @@ def summary_markdown(results: dict[str, Any]) -> str:
 def evaluate(
     items: list[dict[str, Any]], pipeline: Pipeline, offline: bool,
     log: Path | None = None, cutoff: str = "", done: list[dict[str, Any]] | None = None,
-    config: str = "",
+    config: str = "", stop_at: float | None = None,
 ) -> dict[str, Any]:
+    """stop_at: a time.monotonic() value after which no new conjecture is started."""
     rows = list(done or [])
     finished = {r["id"] for r in rows}
     for item in items:
         if item["id"] in finished:
             continue
+        if stop_at is not None and time.monotonic() >= stop_at:
+            print(f"Time limit reached; stopping before {item['id']}. Continue later with "
+                  "--resume.", file=sys.stderr)
+            break
+        print(f"[{len(rows) + 1}/{len(items)}] {item['id']}", file=sys.stderr, flush=True)
         row = score_item(pipeline, item, cutoff, config)
         rows.append(row)
         if log:
@@ -352,6 +359,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-llm-calls", type=int, default=settings.max_llm_calls)
     parser.add_argument("--resume", help="a .jsonl log from an earlier run to continue")
     parser.add_argument("--no-save", action="store_true")
+    parser.add_argument("--max-candidates", type=int, default=30,
+                        help="most theorems judged per conjecture (fewer = faster)")
+    parser.add_argument("--max-minutes", type=float,
+                        help="start no new conjecture after this many minutes")
     parser.add_argument("--force-resume", action="store_true",
                         help="resume even if the settings differ from the earlier run")
     args = parser.parse_args(argv)
@@ -364,7 +375,11 @@ def main(argv: list[str] | None = None) -> int:
     if not items:
         print("No benchmark items for that split.", file=sys.stderr)
         return 1
-    config = config_fingerprint(settings, args.offline, args.index_file)
+    if args.max_candidates < 1:
+        print("--max-candidates must be at least 1.", file=sys.stderr)
+        return 2
+    config = config_fingerprint(settings, args.offline, args.index_file) + (
+        f"-k{args.max_candidates}" if args.max_candidates != 30 else "")
     done: list[dict[str, Any]] = []
     if args.resume:
         done = [json.loads(line) for line in Path(args.resume).read_text().splitlines() if line]
@@ -376,7 +391,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     todo = [i for i in items if i["id"] not in {r["id"] for r in done}]
 
-    pipeline = build_pipeline(settings, offline=args.offline, index_file=args.index_file)
+    pipeline = build_pipeline(settings, offline=args.offline, index_file=args.index_file,
+                              config=PipelineConfig(max_candidates=args.max_candidates))
     worst_case = len(todo) * pipeline.estimate_llm_calls()
     print(f"{len(todo)} conjectures to run ({len(done)} already done); up to {worst_case} LLM "
           "calls (cached calls are free).", file=sys.stderr)
@@ -392,7 +408,9 @@ def main(argv: list[str] | None = None) -> int:
         RESULTS_DIR.mkdir(exist_ok=True)
         log = Path(args.resume) if args.resume else RESULTS_DIR / f"{stamp}-{tag}.jsonl"
         print(f"Saving each result to {log} as it finishes.", file=sys.stderr)
-    results = evaluate(items, pipeline, args.offline, log, settings.llm_cutoff, done, config)
+    stop_at = time.monotonic() + args.max_minutes * 60 if args.max_minutes else None
+    results = evaluate(items, pipeline, args.offline, log, settings.llm_cutoff, done, config,
+                       stop_at)
     summary = summary_markdown(results)
     print(summary)
     if log:

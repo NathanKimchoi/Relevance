@@ -354,3 +354,14 @@ def test_feedback_rejects_empty_or_bad_records(tmp_path, monkeypatch):
     assert client.post("/feedback", data={"theorem_id": "t", "label": "maybe",
                                           "verdict_ok": "no"}).status_code == 400
     assert not (tmp_path / "fb.jsonl").exists()
+
+
+def test_eval_time_limit_and_max_candidates(tmp_path, monkeypatch, capsys):
+    import eval.run_eval as run_eval
+
+    monkeypatch.setattr(run_eval, "RESULTS_DIR", tmp_path)
+    assert main(["--offline", "--max-minutes", "0.0000001", "--max-candidates", "5"]) == 0
+    (summary,) = tmp_path.glob("*.json")
+    assert json.loads(summary.read_text())["n_conjectures"] < 3  # stopped early
+    assert "Time limit reached" in capsys.readouterr().err
+    assert main(["--offline", "--max-candidates", "0", "--no-save"]) == 2
