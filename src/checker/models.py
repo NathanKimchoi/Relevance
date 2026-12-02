@@ -109,7 +109,9 @@ class RunStats:
     candidates_judged: int = 0
     skipped_by_gate: int = 0
     rejected_verdicts: int = 0
+    unrelated: int = 0
     llm_calls: int = 0
+    notes: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 
