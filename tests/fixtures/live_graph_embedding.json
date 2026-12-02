@@ -1,0 +1,24 @@
+{
+  "_note": "Recorded from GET https://api.theoremsearch.com/graph/embedding?query=every planar graph is four colorable&n_results=3 on 2026-12-01. First result only; long strings were truncated when recorded.",
+  "results": [
+    {
+      "statement_id": "25bf96a3-5d8f-4c4d-b774-b2cffbcf7571",
+      "paper_id": "50646c0d-00dc-4d71-8b66-4210b69b6da2",
+      "name": "Corollary 10.6",
+      "kind": "corollary",
+      "formality": "informal",
+      "body": "Every planar graph is 4-colourable.",
+      "slogan": "Every planar graph can be colored using at most four colors such that no two adjacent vertices share...",
+      "source": "arXiv",
+      "title": "Another Proof of the Four Colour Theorem -- Part 2 -- Discharging a\n  minimal 5-Chromatic Planar Gra...",
+      "authors": ["Frank Lakehead University, retired Allaire"],
+      "url": "https://arxiv.org/pdf/2208.10936",
+      "external_id": "2208.10936",
+      "categories": ["math.CO"],
+      "year": 2022,
+      "citation_count": 0,
+      "similarity": 0.8151059999934384,
+      "score": 0.8151059999934384
+    }
+  ]
+}

@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -60,8 +61,40 @@ class DiskCache:
         return response
 
 
+RETRY_STATUS = {429, 500, 502, 503, 504}
+
+
+def with_retries(
+    send: Callable[[], requests.Response],
+    attempts: int = 3,
+    base_delay: float = 1.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> requests.Response:
+    """Retry on rate limits, server errors and connection failures, waiting longer each time.
+
+    Seen live on 2026-12-01: Theorem Search intermittently returned server errors.
+    Errors other than 429/5xx (e.g. 400, 404) are raised at once: retrying won't help.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            resp = send()
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt == attempts:
+                raise
+        else:
+            if resp.status_code not in RETRY_STATUS or attempt == attempts:
+                resp.raise_for_status()
+                return resp
+            retry_after = resp.headers.get("Retry-After", "")
+            if retry_after.isdigit():
+                sleep(min(float(retry_after), 60.0))
+                continue
+        sleep(base_delay * 2 ** (attempt - 1))
+    raise RuntimeError("unreachable")
+
+
 class CachedHttpClient:
-    """JSON-over-HTTP client whose every response goes through the disk cache."""
+    """JSON-over-HTTP client: retries transient failures, caches every response on disk."""
 
     def __init__(
         self,
@@ -69,19 +102,23 @@ class CachedHttpClient:
         namespace: str,
         headers: dict[str, str] | None = None,
         timeout: float = 30.0,
+        attempts: int = 3,
     ) -> None:
         self.cache = cache
         self.namespace = namespace
         self.headers = headers or {}
         self.timeout = timeout
+        self.attempts = attempts
 
     def get_json(self, url: str, params: dict | None = None) -> dict:
         request = {"method": "GET", "url": url, "params": params or {}}
 
         def call() -> dict:
-            resp = requests.get(url, params=params, headers=self.headers, timeout=self.timeout)
-            resp.raise_for_status()
-            return resp.json()
+            return with_retries(
+                lambda: requests.get(url, params=params, headers=self.headers,
+                                     timeout=self.timeout),
+                self.attempts,
+            ).json()
 
         return self.cache.fetch(self.namespace, request, call)
 
@@ -89,8 +126,10 @@ class CachedHttpClient:
         request = {"method": "POST", "url": url, "body": body}
 
         def call() -> dict:
-            resp = requests.post(url, json=body, headers=self.headers, timeout=self.timeout)
-            resp.raise_for_status()
-            return resp.json()
+            return with_retries(
+                lambda: requests.post(url, json=body, headers=self.headers,
+                                      timeout=self.timeout),
+                self.attempts,
+            ).json()
 
         return self.cache.fetch(self.namespace, request, call)

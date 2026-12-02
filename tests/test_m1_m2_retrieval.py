@@ -36,9 +36,9 @@ def test_missing_id_gets_stable_fallback():
     assert a.theorem_id == b.theorem_id and a.theorem_id.startswith("sha1:")
 
 
-def test_search_sends_documented_body_and_ranks():
+def test_search_mode_sends_documented_body_and_ranks():
     http = FakeHttp()
-    client = TheoremSearchClient(http, base_url="https://api.theoremsearch.com")
+    client = TheoremSearchClient(http, base_url="https://api.theoremsearch.com", mode="search")
     results = client.search("planar graph colored with four colors", n_results=5)
     method, url, body = http.requests[0]
     assert (method, url) == ("POST", "https://api.theoremsearch.com/search")
@@ -66,7 +66,7 @@ def test_theorem_search_retriever_runs_every_query():
     http = FakeHttp()
     r = TheoremSearchRetriever(TheoremSearchClient(http, "https://x"), n_results=3)
     r.retrieve(PLANAR, ["q one planar", "q two planar"])
-    assert sum(1 for m, _, _ in http.requests if m == "POST") == 2
+    assert sum(1 for _, u, _ in http.requests if u.endswith("/graph/embedding")) == 2
 
 
 def test_citation_tracker_finds_citing_paper_theorems():

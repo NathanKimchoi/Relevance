@@ -74,8 +74,10 @@ Thresholds live in `PipelineConfig` in `pipeline.py`.
 
 ## Known limitations
 
-- Untested against the live APIs so far: the clients follow the published Theorem Search docs
-  and OpenAlex's API, but the first live run may need small field-name fixes.
+- Partly checked against the live APIs (see `LIVE_TEST_NOTES.md`): response layouts for
+  Theorem Search's `/graph/embedding`, `/paper-search` and `/graph/paper` and OpenAlex's
+  search and citation queries are verified and recorded in `tests/fixtures/`. Not yet run live:
+  `POST /search`, the LLM calls, and a full pipeline run.
 - Theorem Search covers mostly arXiv; journal-only results can be missed.
 - Citation tracking works best with a DOI; title search can match the wrong paper.
 - The judge sees one theorem at a time, so results needing several lemmas combined are missed.

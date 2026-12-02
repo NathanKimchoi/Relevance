@@ -74,8 +74,41 @@ def _theorem_record(t: dict[str, Any], score: float = 0.0) -> dict[str, Any]:
     }
 
 
+def _graph_paper(p: dict[str, Any]) -> dict[str, Any]:
+    """Paper record in the live /graph layout (no year or citations; a date instead)."""
+    return {"paper_id": p["paper_id"], "title": p["title"], "kind": "paper", "source": "demo",
+            "url": None, "external_id": None, "categories": ["math.CO"],
+            "updated_at": f"{p['year']}-01-01T00:00:00Z"}
+
+
+def _graph_statement(t: dict[str, Any]) -> dict[str, Any]:
+    return {"statement_id": t["theorem_id"], "name": t["name"], "formality": "informal",
+            "kind": t["theorem_type"], "body": t["body"], "slogan": t["slogan"]}
+
+
+def _graph_result(t: dict[str, Any], score: float) -> dict[str, Any]:
+    """Search result in the live /graph/embedding layout: flat, paper fields inline."""
+    p = DEMO_PAPERS[t["paper_id"]]
+    return {**_graph_statement(t), "paper_id": p["paper_id"], "source": "demo",
+            "title": p["title"], "authors": [], "url": None, "external_id": None,
+            "categories": ["math.CO"], "year": p["year"], "citation_count": p["citations"],
+            "similarity": score, "score": score}
+
+
+def _rank(query: str, n: int) -> list[tuple[float, dict[str, Any]]]:
+    q = _words(query)
+    scored = []
+    for t in DEMO_THEOREMS:
+        words = _words(t["body"] + " " + t["slogan"])
+        overlap = len(q & words) / max(1, len(q | words))
+        if overlap > 0:
+            scored.append((round(overlap, 3), t))
+    scored.sort(key=lambda x: -x[0])
+    return scored[:n]
+
+
 class FakeHttp:
-    """Answers Theorem Search and OpenAlex URLs from the demo world."""
+    """Answers Theorem Search and OpenAlex URLs from the demo world, in the live layouts."""
 
     def __init__(self) -> None:
         self.requests: list[tuple[str, str, Any]] = []
@@ -83,21 +116,16 @@ class FakeHttp:
     def post_json(self, url: str, body: dict) -> dict:
         self.requests.append(("POST", url, body))
         if url.endswith("/search"):
-            q = _words(body["query"])
-            scored = []
-            for t in DEMO_THEOREMS:
-                words = _words(t["body"] + " " + t["slogan"])
-                overlap = len(q & words) / max(1, len(q | words))
-                if overlap > 0:
-                    scored.append((overlap, t))
-            scored.sort(key=lambda x: -x[0])
-            n = int(body.get("n_results", 10))
-            return {"theorems": [_theorem_record(t, round(s, 3)) for s, t in scored[:n]]}
+            ranked = _rank(body["query"], int(body.get("n_results", 10)))
+            return {"theorems": [_theorem_record(t, s) for s, t in ranked]}
         raise ValueError(f"FakeHttp: unexpected POST {url}")
 
     def get_json(self, url: str, params: dict | None = None) -> dict:
         params = params or {}
         self.requests.append(("GET", url, params))
+        if url.endswith("/graph/embedding"):
+            ranked = _rank(params["query"], int(params.get("n_results", 10)))
+            return {"results": [_graph_result(t, s) for s, t in ranked]}
         if url.endswith("/paper-search"):
             q = _words(params.get("q", ""))
             hits = [p for p in DEMO_PAPERS.values() if q and q <= _words(p["title"])]
@@ -109,13 +137,13 @@ class FakeHttp:
             paper = DEMO_PAPERS.get(pid)
             if not paper:
                 return {"paper": None, "statements": [], "dependencies": []}
-            statements = [{k: v for k, v in t.items() if k != "paper_id"}
-                          for t in DEMO_THEOREMS if t["paper_id"] == pid]
-            return {"paper": paper, "statements": statements, "dependencies": []}
+            statements = [_graph_statement(t) for t in DEMO_THEOREMS if t["paper_id"] == pid]
+            return {"paper": _graph_paper(paper), "statements": statements, "dependencies": []}
         if "openalex.org/works" in url:
             if "filter" in params:
                 wid = params["filter"].split("cites:")[-1]
-                return {"results": [DEMO_WORKS[w] for w in DEMO_CITES.get(wid, [])]}
+                citing = [DEMO_WORKS[w] for w in DEMO_CITES.get(wid, [])]
+                return {"meta": {"count": len(citing)}, "results": citing}
             q = _words(params.get("search", ""))
             for w in DEMO_WORKS.values():
                 if q and q <= _words(w["display_name"]):

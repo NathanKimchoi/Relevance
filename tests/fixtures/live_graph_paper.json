@@ -1,0 +1,28 @@
+{
+  "_note": "Recorded from GET https://api.theoremsearch.com/graph/paper/50646c0d-00dc-4d71-8b66-4210b69b6da2 on 2026-12-01. The live paper has 32 statements; only the first was recorded, strings truncated. Dependency keys seen: src_id, dep_id, dep_key, location, methods.",
+  "paper": {
+    "paper_id": "50646c0d-00dc-4d71-8b66-4210b69b6da2",
+    "title": "Another Proof of the Four Colour Theorem -- Part 2 -- Discharging a\n  minimal 5-Ch...",
+    "kind": "paper",
+    "source": "arXiv",
+    "authors": ["Frank Lakehead University, retired Allaire"],
+    "url": "https://arxiv.org/pdf/2208.10936",
+    "external_id": "2208.10936",
+    "categories": ["math.CO"],
+    "updated_at": "2022-09-20T00:00:00Z",
+    "abstract": "  In RSST, they \"replace the mammoth hand-checking of unavoidability that A&H...",
+    "license": "http://creativecommons.org/licenses/by-nc-nd/4.0/"
+  },
+  "statements": [
+    {
+      "statement_id": "dcde0145-9cc6-49e9-83af-9466f5b35697",
+      "name": "Lemma 2.1",
+      "formality": "informal",
+      "kind": "lemma",
+      "body": "Let S be the set of reducible configurations mentioned so far and let U be the...",
+      "proof": "Eliminating the (5,5) edge limits a hub vertex to being 6-valent and also elimin...",
+      "slogan": "A set of configurations, including reducible ones plus a (5,5) edge and a 7-val..."
+    }
+  ],
+  "dependencies": []
+}
