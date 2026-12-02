@@ -56,7 +56,7 @@ using System;
 using System.Runtime.InteropServices;
 public static class Awake {
     [DllImport("kernel32.dll")]
-    public static extern uint SetThreadExecutionState(uint flags);
+    public static extern int SetThreadExecutionState(int flags);
 }
 "@
 # ES_CONTINUOUS | ES_SYSTEM_REQUIRED: no sleep while this window is open (the screen may turn off)
