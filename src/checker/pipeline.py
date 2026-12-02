@@ -195,6 +195,10 @@ class Pipeline:
             except JudgeError as exc:  # the judge answered, but unusably
                 stats.rejected_verdicts += 1
                 stats.errors.append(f"judge output rejected for {candidate.theorem_id}: {exc}")
+                stats.rejected_replies.append({
+                    "theorem_id": candidate.theorem_id, "reason": str(exc),
+                    "reply": (exc.raw or "")[:2000],
+                })
                 continue
             except BudgetExceeded as exc:
                 stats.judge_errors += len(ranked) - i + 1

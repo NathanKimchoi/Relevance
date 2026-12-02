@@ -41,3 +41,10 @@ class CountingLLM:
     def complete(self, system: str, prompt: str, max_tokens: int = 1024) -> str:
         self.calls += 1
         return self.inner.complete(system, prompt, max_tokens)
+
+    def complete_json(self, system: str, prompt: str, max_tokens: int = 1024) -> str:
+        """JSON mode when the wrapped client has one, else a normal completion."""
+        self.calls += 1
+        if hasattr(self.inner, "complete_json"):
+            return self.inner.complete_json(system, prompt, max_tokens)
+        return self.inner.complete(system, prompt, max_tokens)

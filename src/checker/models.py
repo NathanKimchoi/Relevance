@@ -205,6 +205,8 @@ class RunStats:
     llm_calls: int = 0
     failed_sources: list[str] = field(default_factory=list)
     fatal_error: str = ""  # a problem that stopped the check, e.g. a rejected API key
+    # The judge's raw replies that were rejected: {"theorem_id", "reason", "reply"}
+    rejected_replies: list[dict[str, str]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 

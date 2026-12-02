@@ -23,7 +23,11 @@ DEFAULT_PROMPT_VERSION = "v2"
 
 
 class JudgeError(ValueError):
-    """The judge's output can't be used. The pipeline skips the candidate and counts it."""
+    """The judge's output can't be used. The pipeline skips the candidate and counts it.
+
+    `raw` holds the model's reply, so rejected answers can be inspected later."""
+
+    raw: str = ""
 
 
 @dataclass(frozen=True)
@@ -166,5 +170,10 @@ class LLMJudge:
         )
 
     def judge(self, conjecture: Conjecture, candidate: Candidate) -> Verdict:
-        reply = self.llm.complete(self.prompt.system, self.build_prompt(conjecture, candidate), 600)
-        return parse_verdict(reply, candidate, self.prompt.version)
+        ask = getattr(self.llm, "complete_json", None) or self.llm.complete
+        reply = ask(self.prompt.system, self.build_prompt(conjecture, candidate), 600)
+        try:
+            return parse_verdict(reply, candidate, self.prompt.version)
+        except JudgeError as exc:
+            exc.raw = reply
+            raise

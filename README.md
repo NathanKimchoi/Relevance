@@ -81,6 +81,9 @@ Things to know:
 - **Thinking.** Qwen3 "thinks out loud" by default. We switch that off (`/no_think`) for
   speed and strip any `<think>` text before reading the answer. `LOCAL_LLM_THINKING=1`
   turns it on: better on subtle cases, several times slower.
+- **JSON mode.** The judge asks the server for JSON-only answers (Ollama supports it), since
+  small models often break the answer format. Rejected answers are kept, raw, in the run's
+  stats (`rejected_replies`) and in `MORNING.md` after an overnight run.
 - **Quality.** An 8B model is a much weaker judge than a large API model. The quote check
   catches invented quotes, but expect more wrong labels, especially `implies` vs `partial`.
   Use the eval (`python -m eval.run_eval`) and the review tools to measure it before trusting it,

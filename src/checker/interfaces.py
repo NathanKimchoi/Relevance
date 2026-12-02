@@ -52,6 +52,13 @@ class LLMClient(Protocol):
     def complete(self, system: str, prompt: str, max_tokens: int = 1024) -> str: ...
 
 
+class JsonLLMClient(LLMClient, Protocol):
+    """Optional: a client that can force its answer to be one valid JSON object (Ollama's
+    JSON mode). The judge uses it when available; other clients just use complete()."""
+
+    def complete_json(self, system: str, prompt: str, max_tokens: int = 1024) -> str: ...
+
+
 # ------------------------------------------------------------------ query side
 
 

@@ -168,7 +168,9 @@ def score_item(
 ) -> dict[str, Any]:
     """Run one conjecture and record everything needed for the metrics (no aggregation)."""
     conjecture = Conjecture(item["statement"], source=item.get("source"), id=item["id"])
+    started = time.monotonic()
     result = pipeline.run(conjecture)
+    seconds = time.monotonic() - started
     report = result.report
     golds = [gold_paper(g) for g in item.get("gold") or []]
     gold_labels = [g.get("label") for g in item.get("gold") or []]
@@ -219,6 +221,11 @@ def score_item(
             for e in result.judged
         ],
         "llm_calls": report.stats.llm_calls,
+        "seconds": round(seconds, 1),
+        "candidates_judged": report.stats.candidates_judged,
+        "rejected_verdicts": report.stats.rejected_verdicts,
+        "judge_errors": report.stats.judge_errors,
+        "rejected_replies": report.stats.rejected_replies,
         "errors": report.stats.errors,
         "config": config,
     }

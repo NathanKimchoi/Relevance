@@ -11,8 +11,8 @@ What it does:
   2. Smoke test: one quick check (about 3 judge calls). Watch this part, then go to sleep.
   3. Pass 1: every conjecture in the test set, Qwen thinking OFF, up to 30 theorems judged each.
   4. Pass 2: the same conjectures, thinking ON, 15 theorems each, stopping in time for -WakeAt.
-  5. Writes MORNING.md in the output folder: one table comparing both passes, then each
-     pass's full metrics.
+  5. Writes MORNING.md in the output folder (eval\morning.py): a table comparing both passes,
+     why judge answers were rejected (with Qwen's raw replies), then each pass's metrics.
 
 Every result is saved as soon as it is done. If the laptop restarts, run the same command
 with -OutDir <that folder> and it continues where it stopped.
@@ -126,17 +126,6 @@ function Invoke-Pass([string]$Name, [string]$Thinking, [int]$MaxCandidates, [dou
     Say "$Name finished in $([int]((Get-Date) - $start).TotalMinutes) min (exit $LASTEXITCODE)"
 }
 
-function Read-Rows([string]$Name) {
-    $rows = @{}
-    $path = Join-Path $OutDir "$Name.jsonl"
-    if (Test-Path $path) {
-        Get-Content $path -Encoding utf8 | Where-Object { $_.Trim() } | ForEach-Object {
-            $r = $_ | ConvertFrom-Json; $rows[$r.id] = $r
-        }
-    }
-    return $rows
-}
-
 # ---------------------------------------------------------------- 3. pass 1
 Invoke-Pass -Name "pass1_nothink" -Thinking "0" -MaxCandidates 30 -MaxMinutes 0
 
@@ -152,28 +141,7 @@ if ($minutesLeft -ge 30) {
 }
 
 # ---------------------------------------------------------------- 5. morning summary
-$p1 = Read-Rows "pass1_nothink"
-$p2 = Read-Rows "pass2_think"
-$items = (Get-Content $TestSet -Raw -Encoding utf8 | ConvertFrom-Json).items
-$lines = @("# Overnight run $(Split-Path $OutDir -Leaf)", "",
-           "Model: $Model. Test set: $TestSet (expected answers are UNVERIFIED drafts).", "",
-           "| Conjecture | Expected | Thinking off | Thinking on | Gold paper found (off / on) |",
-           "| --- | --- | --- | --- | --- |")
-foreach ($it in $items) {
-    $a = $p1[$it.id]; $b = $p2[$it.id]
-    $cellA = if ($a) { $a.got_status + $(if ($a.status_correct) { " (right)" } else { " (wrong)" }) } else { "not run" }
-    $cellB = if ($b) { $b.got_status + $(if ($b.status_correct) { " (right)" } else { " (wrong)" }) } else { "not run" }
-    $goldA = if ($a) { if ($a.gold_found) { "yes" } else { "no" } } else { "-" }
-    $goldB = if ($b) { if ($b.gold_found) { "yes" } else { "no" } } else { "-" }
-    $lines += "| $($it.id) | $($it.expected_status) | $cellA | $cellB | $goldA / $goldB |"
-}
-$lines += @("", "Full logs: overnight.log. Per-run metrics follow.", "")
-foreach ($n in @("pass1_nothink", "pass2_think")) {
-    $md = Join-Path $OutDir "$n.md"
-    if (Test-Path $md) { $lines += @("---", "", "## $n", ""); $lines += Get-Content $md -Encoding utf8 }
-}
-$morning = Join-Path $OutDir "MORNING.md"
-Set-Content -Path $morning -Value $lines -Encoding utf8
-Say "Done. Open $morning"
+& python -m eval.morning $OutDir --test-set $TestSet --model $Model 2>&1 | ForEach-Object { Say "    $_" }
+Say "Done. Open $(Join-Path $OutDir 'MORNING.md')"
 
 [Awake]::SetThreadExecutionState(0x80000000) | Out-Null
