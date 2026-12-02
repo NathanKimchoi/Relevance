@@ -9,7 +9,7 @@ from __future__ import annotations
 import requests
 
 from checker.cache import DiskCache
-from checker.http import with_retries
+from checker.http import CircuitBreaker, with_retries
 from checker.llm.budget import Budget
 
 
@@ -21,6 +21,7 @@ class _CachedLLM:
         self.cache = cache
         self.budget = budget
         self.timeout = timeout
+        self.breaker = CircuitBreaker(threshold=3)
 
     def complete(self, system: str, prompt: str, max_tokens: int = 1024) -> str:
         request = {
@@ -32,8 +33,15 @@ class _CachedLLM:
         }
 
         def call() -> str:
+            self.breaker.check(f"the {self.provider} API")
             self.budget.charge()  # only real calls count toward the limit
-            return self._call(system, prompt, max_tokens)
+            try:
+                text = self._call(system, prompt, max_tokens)
+            except Exception:
+                self.breaker.record(ok=False)
+                raise
+            self.breaker.record(ok=True)
+            return text
 
         return self.cache.fetch("llm", request, call)
 

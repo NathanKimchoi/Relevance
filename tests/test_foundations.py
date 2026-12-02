@@ -219,3 +219,43 @@ def test_load_dotenv_does_not_override(tmp_path, monkeypatch):
     assert os.environ["OPENALEX_EMAIL"] == "team@example.org"
     assert os.environ["CHECKER_N_QUERIES"] == "3"
     monkeypatch.delenv("OPENALEX_EMAIL")
+
+
+# ------------------------------------------------------------------ fail fast (review round 2)
+
+
+class _Resp:
+    def __init__(self, code):
+        self.status_code, self.headers, self.url = code, {}, "https://svc"
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(str(self.status_code))
+
+    def json(self):
+        return {}
+
+
+@pytest.mark.parametrize("code", [401, 403])
+def test_bad_key_fails_at_once_without_retrying(code):
+    from checker.http import AuthError
+    calls = []
+    with pytest.raises(AuthError):
+        with_retries(lambda: calls.append(1) or _Resp(code), attempts=5, sleep=lambda s: None)
+    assert len(calls) == 1
+
+
+def test_circuit_breaker_stops_calling_a_dead_service(tmp_path, monkeypatch):
+    from checker.http import CachedHttpClient, CircuitBreaker, ServiceDown
+    calls = []
+    monkeypatch.setattr("checker.http.time.sleep", lambda s: None)
+    monkeypatch.setattr("checker.http.requests.get",
+                        lambda *a, **k: calls.append(1) or _Resp(503))
+    client = CachedHttpClient(DiskCache(tmp_path), "ts", attempts=2,
+                              breaker=CircuitBreaker(threshold=2, cooldown=60))
+    for i in range(2):
+        with pytest.raises(requests.HTTPError):
+            client.get_json("https://svc", {"q": i})
+    with pytest.raises(ServiceDown):
+        client.get_json("https://svc", {"q": 99})
+    assert len(calls) == 4  # 2 calls x 2 attempts, then nothing more

@@ -51,13 +51,24 @@ Every conjecture's result is appended to `results/<time>-live.jsonl` as soon as 
 All rates have 95% Wilson confidence intervals: with 20 items an interval is about ±20
 points, so compare versions only when intervals clearly separate.
 
-- **Status accuracy:** right overall status, over runs where every source worked. Runs with
-  failures are counted separately ("runs with failures"), never as correct.
+- **Status accuracy:** right overall status over **all** runs; a run that failed or was
+  incomplete counts as wrong, so an outage can't make the score look better. The same figure
+  for completed runs only is shown next to it.
 - **Paper recall:** a gold paper was among all candidates (did retrieval find it at all?).
+  "Incl. leads" also credits a gold paper that only appeared under "papers to check by hand".
+  Gold papers match by arXiv ID, DOI, title or theorem ID.
 - **Recall@k, MRR:** how early the first gold paper appears in the order sent to the judge
   (did the gate put it in front of the judge?).
-- **Recall by path:** found by `search`, `citation` or `dependency`, to see which path works.
+- **Recall by path:** found by `search`, `citation`, `dependency`, or only as a `lead`.
 - **Judge accuracy:** for gold papers that were judged, the best verdict among that paper's
   statements matches the gold label. "Gold papers found but not judged" counts those the gate
   or an error kept from the judge.
 - **Contamination split:** status accuracy before vs after the judge's training cutoff.
+
+## Resuming and reviewing
+
+- `--resume <log>.jsonl` refuses to continue a log made with different settings (model,
+  prompt version, search mode, index...). Start a new run, or pass `--force-resume`.
+- `python -m eval.review export <run>.json --out review.csv`, fill in `human_label`, then
+  `python -m eval.review compare review.csv` for judge accuracy, Cohen's kappa, a confusion
+  table and the list of disagreements.

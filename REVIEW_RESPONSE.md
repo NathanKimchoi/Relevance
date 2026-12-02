@@ -44,6 +44,26 @@ done. "Test" names the test that reproduces the problem and now passes.
 | Eval lost everything on a crash | Each result appended to a `.jsonl` as it finishes; `--resume` continues |
 | No feedback loop | "Is this verdict right? Yes / No" buttons save to `feedback/feedback.jsonl` |
 
+## Round 2 (after the re-review: C+, 6.5/10)
+
+| Finding | Fix | Test |
+| --- | --- | --- |
+| Gate still ranked a LaTeX-heavy resolving theorem out when 30 on-topic papers cite the source | Gate v3: citing papers ranked by title signals (proof, counterexample, resolution, "conjecture", shared words) and take turns; main theorems before lemmas | `test_gate_finds_resolving_theorem_among_thirty_on_topic_citing_papers` (resolver now 2nd of 30, all 10 search hits still judged) |
+| Survivorship bias: failed runs dropped out of status accuracy | Status accuracy is over all runs, failures count as wrong; completed-only shown separately | `test_failed_runs_count_against_status_accuracy` |
+| Theorem Search outage: 9 minutes, then `incomplete` | Circuit breaker stops calling a service after 2 failed calls; citation path marked failed when every lookup fails, so a total outage is `check_failed` | `test_circuit_breaker_stops_calling_a_dead_service`, `test_citation_path_is_failed_when_every_lookup_fails` |
+| Dead LLM key reported as `incomplete` after many retries | 401/403 fail at once (no retries); a rejected key stops the run and gives `check_failed` with "check the API key" | `test_bad_key_fails_at_once_without_retrying`, `test_rejected_llm_key_is_check_failed_not_no_evidence` |
+| A confident `implies` could never give `proved` | `implies` at ≥ 0.7 counts as proved; below that it is partial | `test_status_rules_when_everything_worked` |
+| Confidence words didn't match the thresholds | high ≥ 0.7, medium ≥ 0.5, the same cut-offs as the status rules | — |
+| "Found but none judged" looked like a normal incomplete | Its own summary: candidates were found but none could be judged | `test_fatal_error_is_check_failed_and_found_but_unjudged_is_explained` |
+| DOI gold entries never matched; leads never credited | DOI matching; a gold paper among the leads is credited as path `lead` with its own recall figure | `test_gold_matched_by_doi_and_credited_when_only_a_lead` |
+| Failures list flagged items with no gold paper | Only flags a missed gold paper when the item has one | `test_failed_runs_count_against_status_accuracy` |
+| `--resume` could mix two different setups | Each row stores a settings fingerprint; a mismatch is refused unless `--force-resume` | `test_eval_saves_incrementally_and_resumes` |
+| No way to score human labels | `python -m eval.review compare review.csv`: accuracy, kappa, confusion table, disagreements | `test_compare_human_labels` |
+| JSON list or non-text body gave a 500 | 400 with a clear message | `test_web_rejects_bad_json_shapes` |
+| Unbounded jobs; pruning could drop queued jobs | At most 20 waiting/running jobs (503 after that); only finished jobs are pruned | `test_web_caps_pending_jobs_and_keeps_unfinished_ones` |
+| Empty feedback records accepted | Needs a theorem ID, a valid label and yes/no | `test_feedback_rejects_empty_or_bad_records` |
+| MathJax ran without its safe extension | `ui/safe` loaded, so TeX from papers can't add javascript: links | — |
+
 ## Not done (needs people, keys or hosting)
 
 - A live end-to-end run (needs an LLM key and a machine with internet access).

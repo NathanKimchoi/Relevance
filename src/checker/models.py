@@ -204,13 +204,15 @@ class RunStats:
     unrelated: int = 0
     llm_calls: int = 0
     failed_sources: list[str] = field(default_factory=list)
+    fatal_error: str = ""  # a problem that stopped the check, e.g. a rejected API key
     notes: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
     @property
     def complete(self) -> bool:
         """True when every source worked and every chosen candidate got a usable verdict."""
-        return not self.failed_sources and not self.judge_errors and not self.rejected_verdicts
+        return (not self.failed_sources and not self.judge_errors and not self.rejected_verdicts
+                and not self.fatal_error)
 
 
 @dataclass

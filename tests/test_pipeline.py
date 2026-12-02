@@ -54,7 +54,9 @@ def test_status_rules_when_everything_worked():
     assert decide_status([ev(Label.PROVES, 0.9), ev(Label.DISPROVES, 0.8)], t)[0] is (
         Status.CONFLICTING)
     assert decide_status([ev(Label.PROVES, 0.6)], t)[0] is Status.PARTIALLY_RESOLVED
-    assert decide_status([ev(Label.IMPLIES, 0.8)], t)[0] is Status.PARTIALLY_RESOLVED
+    # A confident "implies" (a stronger result is proved) settles the conjecture too
+    assert decide_status([ev(Label.IMPLIES, 0.8)], t)[0] is Status.PROVED
+    assert decide_status([ev(Label.IMPLIES, 0.6)], t)[0] is Status.PARTIALLY_RESOLVED
     assert decide_status([ev(Label.PARTIAL, 0.3)], t)[0] is Status.NO_EVIDENCE
     assert decide_status([], t)[0] is Status.NO_EVIDENCE
 
@@ -69,6 +71,14 @@ def test_failures_never_look_like_no_evidence():
     # Positive evidence still counts even if something else failed, with a caveat
     status, summary = decide_status([ev(Label.PROVES, 0.9)], stats=some, n_sources=2)
     assert status is Status.PROVED and "failed" in summary
+
+
+def test_fatal_error_is_check_failed_and_found_but_unjudged_is_explained():
+    fatal = RunStats(fatal_error="LLM key rejected (401)")
+    assert decide_status([], stats=fatal, n_sources=2)[0] is Status.CHECK_FAILED
+    unjudged = RunStats(candidates_found=12, candidates_judged=0, judge_errors=12)
+    status, summary = decide_status([], stats=unjudged, n_sources=2)
+    assert status is Status.INCOMPLETE and "none" in summary.lower()
 
 
 def test_summary_names_the_most_confident_paper():
@@ -344,3 +354,24 @@ def test_cli_verbose_prints_progress(capsys):
 
 def test_conjecture_type_is_used():
     assert Conjecture("x").source is None
+
+
+# ------------------------------------------------------------------ fatal LLM errors
+
+
+class DeadKeyLLM:
+    def complete(self, prompt, system="", max_tokens=1000, temperature=0.0):
+        from checker.http import AuthError
+        raise AuthError("401 from api: check the API key")
+
+
+def test_rejected_llm_key_is_check_failed_not_no_evidence():
+    from checker.judge.judge import LLMJudge
+    from checker.queries import LLMQueryGenerator
+    base = offline()
+    pipe = Pipeline(LLMQueryGenerator(DeadKeyLLM()), base.retrievers, LLMJudge(DeadKeyLLM()),
+                    base.config)
+    report = pipe.run(PLANAR).report
+    assert report.status is Status.CHECK_FAILED
+    assert "API key" in report.stats.fatal_error
+    assert "API key" in to_markdown(report)

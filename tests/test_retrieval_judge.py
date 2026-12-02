@@ -3,10 +3,11 @@
 import json
 
 import pytest
+import requests
 
 from checker.judge.gate import GateConfig, relevance_gate
 from checker.judge.judge import JudgeError, LLMJudge, load_prompt, parse_verdict, quote_is_verbatim
-from checker.models import Candidate, Conjecture, Label, PaperRef, Work
+from checker.models import Candidate, Conjecture, Label, Paper, PaperRef, Work
 from checker.offline import FakeHttp, FakeLLM
 from checker.queries import LLMQueryGenerator, StatementOnlyQueries, parse_json_list
 from checker.retrieval.citations import CitationRetriever
@@ -224,3 +225,43 @@ def test_gate_min_score_and_limits():
     kept, skipped = relevance_gate(cs, "c", GateConfig(max_candidates=5, min_score=0.1))
     assert [c.theorem_id for c in kept] == ["hi"] and skipped == 1
     assert relevance_gate(cs, "c", GateConfig(max_candidates=0)) == ([], 2)
+
+
+class FailingCitations(StubCitations):
+    def __init__(self, works):
+        super().__init__(works, [], len(works))
+
+
+class BrokenIndex(StubIndex):
+    def find_papers(self, title, limit=3):
+        raise requests.ConnectionError("down")
+
+
+def test_citation_path_is_failed_when_every_lookup_fails():
+    works = [Work(f"W{i}", f"Paper {i}") for i in range(4)]
+    result = CitationRetriever(FailingCitations(works), BrokenIndex({})).retrieve(
+        Conjecture("c", source="x"), [])
+    assert result.failed and not result.candidates and len(result.leads) == 4
+
+
+def test_gate_finds_resolving_theorem_among_thirty_on_topic_citing_papers():
+    """Reviewer's harder variant: overlap alone ranked the LaTeX-heavy main theorem out."""
+    conj = ("There is a universal K such that for every finite X and every nontrivial "
+            "increasing family F, the threshold p_c(F) is at most K q(F) log l(F).")
+    cands = []
+    for p in range(30):
+        for i in range(8):
+            cands.append(Candidate(
+                f"W{p}-{i}", f"For every increasing family F the threshold p_c(F) and the "
+                f"expectation threshold q(F) satisfy bound {i}.", theorem_type="lemma",
+                paper=Paper(f"Thresholds for monotone properties, part {p}"),
+                retrieved_by=[f"citation:W{p}"]))
+    resolving = Paper("A proof of the Kahn-Kalai conjecture")
+    cands.append(Candidate("PP", r"There is a universal $K$ such that $p_c(\mathcal F) \le "
+                           r"K q(\mathcal F)\log \ell(\mathcal F)$.", theorem_type="theorem",
+                           name="Theorem 1.1", paper=resolving, retrieved_by=["citation:WPP"]))
+    cands += [Candidate(f"s{i}", "hit", score=0.9, retrieved_by=["search:q"]) for i in range(10)]
+    kept, _ = relevance_gate(cands, conj, GateConfig(max_candidates=30))
+    ids = [c.theorem_id for c in kept]
+    assert "PP" in ids[:5]
+    assert sum(i.startswith("s") for i in ids) == 10

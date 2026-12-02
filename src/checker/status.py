@@ -37,8 +37,11 @@ def decide_status(
     stats = stats or RunStats()
     all_failed = n_sources > 0 and len(stats.failed_sources) >= n_sources
 
+    # "implies" = settles it together with standard known results (e.g. Huang's hypercube
+    # theorem for the sensitivity conjecture), so a confident "implies" also counts as proved.
     proves = [e for e in evidence
-              if e.verdict.label is Label.PROVES and e.verdict.confidence >= t.resolve]
+              if e.verdict.label in (Label.PROVES, Label.IMPLIES)
+              and e.verdict.confidence >= t.resolve]
     disproves = [e for e in evidence
                  if e.verdict.label is Label.DISPROVES and e.verdict.confidence >= t.resolve]
     caveat = "" if stats.complete else " Some sources or judgements failed; see Problems."
@@ -49,13 +52,18 @@ def decide_status(
             "refute it. A person needs to check." + caveat
         )
     if proves or disproves:
-        best = max(proves or disproves, key=lambda e: e.verdict.confidence)
+        best = max(proves or disproves,
+                   key=lambda e: (e.verdict.label is not Label.IMPLIES, e.verdict.confidence))
         status = Status.PROVED if proves else Status.DISPROVED
-        verb = "proves" if proves else "refutes"
+        if best.verdict.label is Label.IMPLIES:
+            how = "appears to imply the conjecture together with known results"
+        else:
+            how = ("appears to prove the conjecture" if proves
+                   else "appears to refute the conjecture")
         return status, (
-            f"A theorem in {_paper(best)!r} appears to {verb.rstrip('s')} the conjecture "
-            f"({best.verdict.label.value}, confidence {best.verdict.confidence:.2f}). "
-            "Check the quoted statement and its hypotheses." + caveat
+            f"A theorem in {_paper(best)!r} {how} ({best.verdict.label.value}, confidence "
+            f"{best.verdict.confidence:.2f}). Check the quoted statement and its hypotheses."
+            + caveat
         )
 
     related = [e for e in evidence
@@ -65,15 +73,23 @@ def decide_status(
             f"Related results found ({len(related)}): special cases, weaker forms or steps "
             "towards it, but nothing that settles it with high confidence." + caveat
         )
+    if stats.fatal_error:
+        return Status.CHECK_FAILED, f"The check could not finish. {stats.fatal_error}"
     if all_failed:
         return Status.CHECK_FAILED, (
             "The check failed: no source could be searched, so nothing can be concluded. "
             "See Problems, then try again."
         )
     if not stats.complete:
+        if stats.candidates_found and not stats.candidates_judged:
+            return Status.INCOMPLETE, (
+                f"{stats.candidates_found} candidate theorems were found but none could be "
+                "judged, so nothing can be concluded. See Problems, then try again."
+            )
         return Status.INCOMPLETE, (
-            "Nothing relevant was found, but some sources or judgements failed, so this is "
-            "not a reliable 'no evidence'. See Problems, then try again."
+            "Nothing relevant was found among the theorems that could be checked, but some "
+            "sources or judgements failed, so this is not a reliable 'no evidence'. "
+            "See Problems, then try again."
         )
     return Status.NO_EVIDENCE, (
         "No evidence found in the searched literature. This does not mean the conjecture is "

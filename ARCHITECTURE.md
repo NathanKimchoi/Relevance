@@ -39,7 +39,7 @@ components; nothing passes raw API JSON beyond `sources/`.
 | 2b. Papers citing the source | `retrieval/citations.py` | `Retriever` over `CitationSource` + `TheoremIndex` | OpenAlex + Theorem Search |
 | 3. Expand (optional) | `retrieval/dependencies.py` | `CandidateExpander` over a `StatementGraph` | off by default |
 | 4. Merge duplicates | `retrieval/merge.py` | — | — |
-| 5. Pick what to judge | `judge/gate.py` | — | both-path first, then search and citation queues alternate; ≤3 per citing paper |
+| 5. Pick what to judge | `judge/gate.py` | — | both-path first, then search and citation queues alternate; citing papers ranked by title (proof/counterexample/conjecture words) and take turns, main theorems before lemmas, ≤3 per paper |
 | 6. Judge each candidate | `judge/judge.py` | `Judge` | `LLMJudge` + `prompts/v2.md` |
 | 7. Overall status | `status.py` | — | proved / disproved / conflicting / partial / no evidence / incomplete / check failed |
 | 8. Report | `report.py` | — | Markdown / JSON, problems banner, papers to check by hand |

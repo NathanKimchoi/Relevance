@@ -11,11 +11,13 @@ so a crash or a stop loses nothing; --resume skips what is already there.
 
 Metrics (all with 95% Wilson intervals; see eval/README.md):
   status accuracy      right overall status (proved and disproved are different answers),
-                       over runs that completed; failed runs are counted separately
+                       over ALL runs: a failed run counts as wrong, so outages can't flatter
+                       the score. Also reported for completed runs only.
   paper recall         a gold paper was among the candidates at all
   recall@k             a gold paper was in the first k sent to the judge (k = 1, 5, 10, 30)
   MRR                  mean of 1/rank of the first gold paper in the judge order
-  recall by path       which retrieval path (search, citations, dependencies) found a gold paper
+  recall by path       which retrieval path (search, citations, dependencies) found a gold paper;
+                       "lead" = only listed under "papers to check by hand"
   judge accuracy       for gold papers that were judged: best verdict label == gold label
   contamination split  status accuracy for conjectures resolved before/after the judge
                        model's training cutoff (CHECKER_LLM_CUTOFF), when both are known
@@ -24,6 +26,7 @@ Metrics (all with 95% Wilson intervals; see eval/README.md):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import sys
@@ -32,7 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from checker.models import Candidate, Conjecture, Evidence, Status
+from checker.models import Candidate, Conjecture, Evidence, Status, Work
 from checker.pipeline import LABEL_ORDER, Pipeline
 from checker.settings import Settings, load_dotenv
 from checker.text import normalise_title, parse_arxiv_id, parse_doi
@@ -117,7 +120,31 @@ def matches(c: Candidate, gold: dict[str, str | None]) -> bool:
         return False
     if gold["arxiv_id"] and p.arxiv_id and p.arxiv_id == gold["arxiv_id"]:
         return True
+    if gold["doi"] and p.link and gold["doi"].lower() in p.link.lower():
+        return True
     return bool(gold["title"]) and normalise_title(p.title) == gold["title"]
+
+
+def lead_matches(w: Work, gold: dict[str, str | None]) -> bool:
+    """Is this lead (a citing paper we couldn't open) the gold paper?"""
+    if gold["doi"] and w.doi and parse_doi(w.doi) == gold["doi"]:
+        return True
+    if gold["arxiv_id"] and w.arxiv_id and w.arxiv_id == gold["arxiv_id"]:
+        return True
+    return bool(gold["title"]) and normalise_title(w.title) == gold["title"]
+
+
+def config_fingerprint(settings: Settings, offline: bool, index_file: str | None) -> str:
+    """Short hash of everything that changes results, so --resume can't mix two setups."""
+    parts = {
+        "offline": offline, "index_file": index_file or "",
+        "model": settings.anthropic_model if settings.llm_provider == "anthropic"
+        else settings.openai_model,
+        "provider": settings.llm_provider, "prompt": settings.judge_prompt_version,
+        "mode": settings.theorem_search_mode, "n_queries": settings.n_queries,
+        "max_citing": settings.max_citing_papers, "deps": settings.expand_dependencies,
+    }
+    return hashlib.sha1(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:12]
 
 
 def _path(c: Candidate) -> list[str]:
@@ -134,7 +161,9 @@ def _best_label(evidence: list[Evidence]) -> str | None:
 # ------------------------------------------------------------------ one item
 
 
-def score_item(pipeline: Pipeline, item: dict[str, Any], cutoff: str = "") -> dict[str, Any]:
+def score_item(
+    pipeline: Pipeline, item: dict[str, Any], cutoff: str = "", config: str = ""
+) -> dict[str, Any]:
     """Run one conjecture and record everything needed for the metrics (no aggregation)."""
     conjecture = Conjecture(item["statement"], source=item.get("source"), id=item["id"])
     result = pipeline.run(conjecture)
@@ -147,8 +176,11 @@ def score_item(pipeline: Pipeline, item: dict[str, Any], cutoff: str = "") -> di
         if any(matches(c, g) for g in golds):
             first_rank = rank
             break
-    paths_found = sorted({p for c in result.candidates for p in _path(c)
-                          if any(matches(c, g) for g in golds)})
+    paths_found = {p for c in result.candidates for p in _path(c)
+                   if any(matches(c, g) for g in golds)}
+    gold_in_leads = any(lead_matches(w, g) for w in report.leads for g in golds)
+    if gold_in_leads:
+        paths_found.add("lead")
 
     judge_pairs = []  # (gold label, best predicted label or None if never judged)
     for g, label in zip(golds, gold_labels, strict=True):
@@ -162,17 +194,18 @@ def score_item(pipeline: Pipeline, item: dict[str, Any], cutoff: str = "") -> di
     if cutoff and resolved_on:
         group = "after_cutoff" if resolved_on > cutoff else "before_cutoff"
 
-    failed = report.status.is_failure or not report.stats.complete
     return {
         "id": item["id"],
         "expected_status": item["expected_status"],
         "got_status": report.status.value,
         "status_correct": report.status.value == item["expected_status"],
-        "run_failed": failed,
+        "run_failed": report.status.is_failure,  # incomplete or check_failed: no conclusion
+        "run_complete": report.stats.complete,  # False: some source or verdict failed
         "has_gold": bool(golds),
         "gold_found": any(matches(c, g) for c in result.candidates for g in golds),
+        "gold_in_leads": gold_in_leads,
         "first_gold_rank": first_rank,
-        "paths_found": paths_found,
+        "paths_found": sorted(paths_found),
         "judge_pairs": judge_pairs,
         "group": group,
         "judged": [
@@ -185,6 +218,7 @@ def score_item(pipeline: Pipeline, item: dict[str, Any], cutoff: str = "") -> di
         ],
         "llm_calls": report.stats.llm_calls,
         "errors": report.stats.errors,
+        "config": config,
     }
 
 
@@ -192,7 +226,8 @@ def score_item(pipeline: Pipeline, item: dict[str, Any], cutoff: str = "") -> di
 
 
 def aggregate(rows: list[dict[str, Any]], offline: bool) -> dict[str, Any]:
-    ok_rows = [r for r in rows if not r["run_failed"]]
+    # Older logs have no run_complete; treat them as complete unless they failed
+    ok_rows = [r for r in rows if r.get("run_complete", not r["run_failed"])]
     gold_rows = [r for r in rows if r["has_gold"]]
     pairs = [p for r in rows for p in r["judge_pairs"]]
     judged_pairs = [p for p in pairs if p[1] is not None]
@@ -207,8 +242,14 @@ def aggregate(rows: list[dict[str, Any]], offline: bool) -> dict[str, Any]:
         "offline": offline,
         "n_conjectures": len(rows),
         "runs_failed": sum(r["run_failed"] for r in rows),
-        "status_accuracy": rate(sum(r["status_correct"] for r in ok_rows), len(ok_rows)),
+        "runs_incomplete": len(rows) - len(ok_rows),
+        "status_accuracy": rate(sum(r["status_correct"] for r in rows), len(rows)),
+        "status_accuracy_completed": rate(sum(r["status_correct"] for r in ok_rows),
+                                          len(ok_rows)),
         "paper_recall": rate(sum(r["gold_found"] for r in gold_rows), len(gold_rows)),
+        "paper_recall_with_leads": rate(
+            sum(r["gold_found"] or r.get("gold_in_leads", False) for r in gold_rows),
+            len(gold_rows)),
         "recall_at_k": {
             str(k): rate(sum(1 for x in ranks if x is not None and x <= k), len(gold_rows))
             for k in KS
@@ -225,10 +266,10 @@ def aggregate(rows: list[dict[str, Any]], offline: bool) -> dict[str, Any]:
             for label in sorted(set(predicted) | set(expected))
         },
         "contamination": {
-            group: rate(sum(r["status_correct"] for r in ok_rows if r["group"] == group),
-                        sum(1 for r in ok_rows if r["group"] == group))
+            group: rate(sum(r["status_correct"] for r in rows if r["group"] == group),
+                        sum(1 for r in rows if r["group"] == group))
             for group in ("before_cutoff", "after_cutoff")
-            if any(r["group"] == group for r in ok_rows)
+            if any(r["group"] == group for r in rows)
         },
         "items": rows,
     }
@@ -246,10 +287,14 @@ def summary_markdown(results: dict[str, Any]) -> str:
     lines = [
         f"# Evaluation {results['created_at']}{mode}",
         "",
-        f"- Conjectures: {results['n_conjectures']}; runs with failures (excluded from status "
-        f"accuracy): {results['runs_failed']}",
-        f"- Status accuracy: {fmt(results['status_accuracy'])}",
+        f"- Conjectures: {results['n_conjectures']}; runs with no conclusion: "
+        f"{results['runs_failed']}; runs with some failure: {results['runs_incomplete']}",
+        f"- Status accuracy (all runs; failures count as wrong): "
+        f"{fmt(results['status_accuracy'])}",
+        f"- Status accuracy (completed runs only): {fmt(results['status_accuracy_completed'])}",
         f"- Paper recall (gold paper among candidates): {fmt(results['paper_recall'])}",
+        f"- Paper recall incl. leads to check by hand: "
+        f"{fmt(results['paper_recall_with_leads'])}",
     ]
     lines += [f"- Recall@{k} (gold paper in first {k} judged): {fmt(r)}"
               for k, r in results["recall_at_k"].items()]
@@ -263,10 +308,12 @@ def summary_markdown(results: dict[str, Any]) -> str:
               for g, r in results["contamination"].items()]
     lines += ["", "## Failures", ""]
     failures = [r for r in results["items"]
-                if r["run_failed"] or not r["status_correct"] or r["gold_found"] is False]
+                if r["run_failed"] or not r["status_correct"]
+                or (r["has_gold"] and not r["gold_found"])]
     lines += [
         f"- **{r['id']}**: expected {r['expected_status']}, got {r['got_status']}"
-        + (" (run had failures)" if r["run_failed"] else "")
+        + (" (run had failures)" if not r.get("run_complete", not r["run_failed"]) else "")
+        + (" (gold paper missed)" if r["has_gold"] and not r["gold_found"] else "")
         + (f"; first gold rank {r['first_gold_rank']}" if r["has_gold"] else "")
         + (f"; errors: {r['errors'][:2]}" if r["errors"] else "")
         for r in failures
@@ -277,13 +324,14 @@ def summary_markdown(results: dict[str, Any]) -> str:
 def evaluate(
     items: list[dict[str, Any]], pipeline: Pipeline, offline: bool,
     log: Path | None = None, cutoff: str = "", done: list[dict[str, Any]] | None = None,
+    config: str = "",
 ) -> dict[str, Any]:
     rows = list(done or [])
     finished = {r["id"] for r in rows}
     for item in items:
         if item["id"] in finished:
             continue
-        row = score_item(pipeline, item, cutoff)
+        row = score_item(pipeline, item, cutoff, config)
         rows.append(row)
         if log:
             with log.open("a") as f:
@@ -303,6 +351,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-llm-calls", type=int, default=settings.max_llm_calls)
     parser.add_argument("--resume", help="a .jsonl log from an earlier run to continue")
     parser.add_argument("--no-save", action="store_true")
+    parser.add_argument("--force-resume", action="store_true",
+                        help="resume even if the settings differ from the earlier run")
     args = parser.parse_args(argv)
 
     try:
@@ -313,9 +363,16 @@ def main(argv: list[str] | None = None) -> int:
     if not items:
         print("No benchmark items for that split.", file=sys.stderr)
         return 1
+    config = config_fingerprint(settings, args.offline, args.index_file)
     done: list[dict[str, Any]] = []
     if args.resume:
         done = [json.loads(line) for line in Path(args.resume).read_text().splitlines() if line]
+        earlier = {r.get("config", "") for r in done} - {config}
+        if earlier and not args.force_resume:
+            print(f"{args.resume} was made with different settings (fingerprint {earlier} vs "
+                  f"{config}: model, prompt, mode or index changed). Start a new run, or pass "
+                  "--force-resume to mix them anyway.", file=sys.stderr)
+            return 2
     todo = [i for i in items if i["id"] not in {r["id"] for r in done}]
 
     pipeline = build_pipeline(settings, offline=args.offline, index_file=args.index_file)
@@ -334,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         RESULTS_DIR.mkdir(exist_ok=True)
         log = Path(args.resume) if args.resume else RESULTS_DIR / f"{stamp}-{tag}.jsonl"
         print(f"Saving each result to {log} as it finishes.", file=sys.stderr)
-    results = evaluate(items, pipeline, args.offline, log, settings.llm_cutoff, done)
+    results = evaluate(items, pipeline, args.offline, log, settings.llm_cutoff, done, config)
     summary = summary_markdown(results)
     print(summary)
     if log:

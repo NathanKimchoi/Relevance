@@ -15,6 +15,7 @@ from checker.models import (
     RunStats,
     Status,
     Verdict,
+    Work,
 )
 from checker.settings import Settings
 from checker.web.app import create_app
@@ -123,12 +124,36 @@ def test_aggregate_metrics():
     assert res["judge_accuracy"]["value"] == 0 and res["contamination"]["before_cutoff"]["n"] == 1
 
 
-def test_failed_runs_are_excluded_from_status_accuracy():
+def test_failed_runs_count_against_status_accuracy():
+    """Review round 2: excluding failed runs let outages flatter the score."""
     item = {**ITEM, "expected_status": "no_evidence_found", "gold": []}
     rows = [score_item(FakePipeline(failed=True), item)]  # type: ignore[arg-type]
     res = aggregate(rows, offline=True)
-    assert res["runs_failed"] == 1 and res["status_accuracy"]["n"] == 0
-    assert "(run had failures)" in summary_markdown(res)
+    assert res["runs_incomplete"] == 1 and res["runs_failed"] == 1
+    assert res["status_accuracy"]["n"] == 1 and res["status_accuracy"]["value"] == 0
+    assert res["status_accuracy_completed"]["n"] == 0
+    md = summary_markdown(res)
+    assert "(run had failures)" in md and "gold paper missed" not in md  # no gold: not a miss
+
+
+def test_gold_matched_by_doi_and_credited_when_only_a_lead():
+    gold = gold_paper({"paper": {"doi": "https://doi.org/10.4007/annals.2024.199.1.7"}})
+    assert matches(Candidate("x", "b", paper=Paper("T", link="https://doi.org/10.4007/"
+                                                    "annals.2024.199.1.7")), gold)
+
+    class LeadPipeline(FakePipeline):
+        def run(self, conjecture):
+            res = super().run(conjecture)
+            res.report.leads = [Work("W1", "Unopened", doi="10.4007/annals.2024.199.1.7")]
+            res.candidates, res.ranked, res.judged = [], [], []
+            return res
+
+    item = {**ITEM, "gold": [{"paper": {"doi": "10.4007/annals.2024.199.1.7"},
+                              "label": "proves"}]}
+    row = score_item(LeadPipeline(), item)  # type: ignore[arg-type]
+    assert row["gold_in_leads"] and row["paths_found"] == ["lead"] and not row["gold_found"]
+    res = aggregate([row], offline=True)
+    assert res["paper_recall"]["value"] == 0 and res["paper_recall_with_leads"]["value"] == 1
 
 
 def test_offline_eval_scores_demo_world():
@@ -137,7 +162,7 @@ def test_offline_eval_scores_demo_world():
     assert results["status_accuracy"]["value"] == 1.0 and results["runs_failed"] == 0
     assert results["paper_recall"]["value"] == 1.0 and results["recall_at_k"]["30"]["value"] == 1
     assert results["judge_accuracy"]["n"] >= 2
-    assert "Status accuracy: 100%" in summary_markdown(results)
+    assert "Status accuracy (all runs; failures count as wrong): 100%" in summary_markdown(results)
 
 
 def test_eval_saves_incrementally_and_resumes(tmp_path, monkeypatch):
@@ -152,6 +177,11 @@ def test_eval_saves_incrementally_and_resumes(tmp_path, monkeypatch):
     log.write_text(lines[0] + "\n")  # pretend the run stopped after one item
     assert main(["--offline", "--resume", str(log)]) == 0
     assert len(log.read_text().splitlines()) == 3
+    # Resuming with different settings is refused (it would mix two setups)
+    log.write_text(lines[0] + "\n")
+    monkeypatch.setenv("CHECKER_JUDGE_PROMPT", "v1")
+    assert main(["--offline", "--resume", str(log)]) == 2
+    assert main(["--offline", "--resume", str(log), "--force-resume"]) == 0
 
 
 def test_live_eval_refuses_when_over_cost_limit(monkeypatch, tmp_path, capsys):
@@ -263,3 +293,64 @@ def test_json_api():
         body = client.get(f"/api/jobs/{job}").get_json()
     assert body["report"]["status"] == "proved"
     assert client.get("/api/jobs/missing").status_code == 404
+
+
+def test_compare_human_labels(tmp_path, capsys):
+    import csv
+
+    from eval.review import FIELDS, compare
+
+    rows = [dict.fromkeys(FIELDS, "") | {"item_id": "a", "theorem_id": f"t{i}", "label": j,
+                                          "human_label": h}
+            for i, (j, h) in enumerate([("proves", "proves"), ("partial", "proves"),
+                                        ("unrelated", "unrelated"), ("related", ""),
+                                        ("proves", "maybe")])]
+    out = compare(rows)
+    assert out["reviewed"] == 3 and abs(out["judge_accuracy"] - 2 / 3) < 1e-9
+    assert out["disagreements"][0]["theorem_id"] == "t1" and len(out["invalid_rows"]) == 1
+    path = tmp_path / "r.csv"
+    with path.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+    assert review_main(["compare", str(path)]) == 0
+    assert '"reviewed": 3' in capsys.readouterr().out
+
+
+def test_web_rejects_bad_json_shapes():
+    client = create_app(offline=True).test_client()
+    for body in ([1, 2], "text", {"statement": ["a"]}, {"statement": "x", "source": 5}):
+        assert client.post("/api/check", json=body).status_code == 400
+        assert client.post("/api/jobs", json=body).status_code == 400
+
+
+def test_web_caps_pending_jobs_and_keeps_unfinished_ones(monkeypatch):
+    import threading
+
+    import checker.web.app as web
+
+    gate = threading.Event()
+
+    class Slow:
+        def run(self, conjecture, progress=None):
+            gate.wait(5)
+            return build_pipeline(Settings(), offline=True).run(PLANAR)
+
+    monkeypatch.setattr(web, "MAX_PENDING_JOBS", 3)
+    monkeypatch.setattr(web, "MAX_JOBS_KEPT", 1)
+    client = create_app(offline=True, pipeline=Slow()).test_client()  # type: ignore[arg-type]
+    ids = [client.post("/api/jobs", json={"statement": f"s{i}"}).get_json()["job"]
+           for i in range(3)]
+    assert client.post("/api/jobs", json={"statement": "s4"}).status_code == 503
+    assert client.post("/jobs", data={"statement": "s5"}).status_code == 503
+    assert all(client.get(f"/api/jobs/{i}").status_code == 200 for i in ids)  # none pruned
+    gate.set()
+
+
+def test_feedback_rejects_empty_or_bad_records(tmp_path, monkeypatch):
+    monkeypatch.setenv("CHECKER_FEEDBACK_FILE", str(tmp_path / "fb.jsonl"))
+    client = create_app(offline=True).test_client()
+    assert client.post("/feedback", data={}).status_code == 400
+    assert client.post("/feedback", data={"theorem_id": "t", "label": "maybe",
+                                          "verdict_ok": "no"}).status_code == 400
+    assert not (tmp_path / "fb.jsonl").exists()

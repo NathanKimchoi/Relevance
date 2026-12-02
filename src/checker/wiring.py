@@ -84,8 +84,9 @@ def build_pipeline(
         cache = DiskCache(
             settings.cache_dir, max_age_days={"openalex": settings.openalex_cache_days}
         )
-        # Theorem Search returned intermittent server errors live: retry longer than default.
-        ts_http = CachedHttpClient(cache, "theorem_search", attempts=5, base_delay=2.0)
+        # Theorem Search returned intermittent server errors live: 4 attempts (waits 1+2+4 s),
+        # and the circuit breaker stops after 2 failed calls in a row so an outage fails fast.
+        ts_http = CachedHttpClient(cache, "theorem_search", attempts=4, base_delay=1.0)
         oa_http = CachedHttpClient(cache, "openalex")
         raw_llm = make_llm(settings, cache, budget)
         email = settings.openalex_email

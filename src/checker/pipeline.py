@@ -14,6 +14,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from checker.http import AuthError, ServiceDown
 from checker.interfaces import CandidateExpander, Judge, QueryGenerator, Retriever
 from checker.judge.gate import GateConfig, relevance_gate
 from checker.judge.judge import JudgeError
@@ -129,6 +130,10 @@ class Pipeline:
     def _make_queries(self, conjecture: Conjecture, stats: RunStats) -> list[str]:
         try:
             queries = self.queries.generate(conjecture)
+        except (AuthError, ServiceDown) as exc:  # the LLM is unusable: judging will fail too
+            stats.fatal_error = f"The LLM could not be used: {exc}"
+            stats.errors.append(f"query generation failed: {exc}")
+            return [conjecture.statement]
         except Exception as exc:  # keep going with the raw statement
             stats.errors.append(f"query generation failed, searched the statement only: {exc}")
             return [conjecture.statement]
@@ -175,10 +180,18 @@ class Pipeline:
         progress: Progress,
     ) -> list[Evidence]:
         judged: list[Evidence] = []
+        if stats.fatal_error:
+            stats.judge_errors += len(ranked)
+            return judged
         for i, candidate in enumerate(ranked, 1):
             progress(f"Judging candidate {i} of {len(ranked)}")
             try:
                 verdict = self.judge.judge(conjecture, candidate)
+            except (AuthError, ServiceDown) as exc:  # no point trying the rest
+                stats.fatal_error = f"The judge could not be used: {exc}"
+                stats.judge_errors += len(ranked) - i + 1
+                stats.errors.append(f"judging stopped at candidate {i}: {exc}")
+                break
             except JudgeError as exc:  # the judge answered, but unusably
                 stats.rejected_verdicts += 1
                 stats.errors.append(f"judge output rejected for {candidate.theorem_id}: {exc}")

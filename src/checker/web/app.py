@@ -42,7 +42,13 @@ from checker.wiring import build_pipeline
 
 MAX_STATEMENT_CHARS = 2000
 MAX_SOURCE_CHARS = 500
-MAX_JOBS_KEPT = 200
+MAX_JOBS_KEPT = 200  # finished jobs kept in memory; older ones are forgotten
+MAX_PENDING_JOBS = 20  # jobs waiting or running; more are refused with 503
+FEEDBACK_LABELS = {"proves", "disproves", "implies", "partial", "related", "unrelated"}
+
+
+class Busy(Exception):
+    """Too many checks are already waiting."""
 
 
 @dataclass
@@ -70,9 +76,13 @@ class JobStore:
     def start(self, conjecture: Conjecture) -> Job:
         job = Job(uuid.uuid4().hex[:12], conjecture)
         with self.lock:
+            pending = sum(not j.done for j in self.jobs.values())
+            if pending >= MAX_PENDING_JOBS:
+                raise Busy(f"{pending} checks are already waiting; try again in a few minutes.")
             self.jobs[job.id] = job
-            for old in list(self.jobs)[:-MAX_JOBS_KEPT]:
-                del self.jobs[old]
+            finished = [k for k, j in self.jobs.items() if j.done]
+            for old in finished[: max(0, len(finished) - MAX_JOBS_KEPT)]:
+                del self.jobs[old]  # only finished jobs are dropped, oldest first
         threading.Thread(target=self._run, args=(job,), daemon=True).start()
         return job
 
@@ -89,9 +99,14 @@ class JobStore:
         return self.jobs.get(job_id)
 
 
-def _read_input(data) -> tuple[Conjecture | None, str | None]:
-    statement = str(data.get("statement") or "").strip()
-    source = str(data.get("source") or "").strip() or None
+def _read_input(data: object) -> tuple[Conjecture | None, str | None]:
+    if not hasattr(data, "get"):  # e.g. a JSON list or string instead of an object
+        return None, 'Send a JSON object like {"statement": "..."}.'
+    raw_statement, raw_source = data.get("statement"), data.get("source")
+    if not isinstance(raw_statement, str | None) or not isinstance(raw_source, str | None):
+        return None, "statement and source must be text."
+    statement = (raw_statement or "").strip()
+    source = (raw_source or "").strip() or None
     if not statement:
         return None, "Enter a conjecture."
     if len(statement) > MAX_STATEMENT_CHARS or len(source or "") > MAX_SOURCE_CHARS:
@@ -129,7 +144,11 @@ def create_app(
         conjecture, error = _read_input(request.form)
         if conjecture is None:
             return render_template("index.html", form=request.form, job=None, error=error), 400
-        job = jobs.start(conjecture)
+        try:
+            job = jobs.start(conjecture)
+        except Busy as exc:
+            return render_template("index.html", form=request.form, job=None,
+                                   error=str(exc)), 503
         return redirect(url_for("show_job", job_id=job.id), code=303)
 
     @app.post("/check")  # old form target: same as /jobs
@@ -144,13 +163,18 @@ def create_app(
 
     @app.post("/feedback")
     def feedback():
+        theorem_id = request.form.get("theorem_id", "").strip()
+        label = request.form.get("label", "").strip().lower()
+        verdict_ok = request.form.get("verdict_ok", "")
+        if not theorem_id or label not in FEEDBACK_LABELS or verdict_ok not in ("yes", "no"):
+            return "Feedback needs a theorem, a verdict label and yes/no.", 400
         record = {
             "at": datetime.now(UTC).isoformat(timespec="seconds"),
             "job": request.form.get("job", "")[:40],
             "conjecture": request.form.get("conjecture", "")[:MAX_STATEMENT_CHARS],
-            "theorem_id": request.form.get("theorem_id", "")[:200],
-            "label": request.form.get("label", "")[:20],
-            "verdict_ok": request.form.get("verdict_ok") == "yes",
+            "theorem_id": theorem_id[:200],
+            "label": label,
+            "verdict_ok": verdict_ok == "yes",
             "comment": request.form.get("comment", "")[:1000],
         }
         with feedback_lock:
@@ -184,7 +208,10 @@ def create_app(
         conjecture, error = _api_input()
         if conjecture is None:
             return jsonify({"error": error}), 400
-        return jsonify({"job": jobs.start(conjecture).id}), 202
+        try:
+            return jsonify({"job": jobs.start(conjecture).id}), 202
+        except Busy as exc:
+            return jsonify({"error": str(exc)}), 503
 
     @app.get("/api/jobs/<job_id>")
     def api_job(job_id: str):

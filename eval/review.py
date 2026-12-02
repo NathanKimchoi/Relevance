@@ -62,6 +62,40 @@ def agreement(file_a: Path, file_b: Path) -> dict[str, Any]:
     }
 
 
+VALID_LABELS = {"proves", "disproves", "implies", "partial", "related", "unrelated"}
+
+
+def compare(rows: list[dict[str, str]]) -> dict[str, Any]:
+    """Judge label vs human label for every reviewed row of an exported CSV."""
+    reviewed, bad = [], []
+    for n, row in enumerate(rows, 2):  # row 1 is the header
+        given = (row.get("human_label") or "").strip().lower()
+        if not given:
+            continue
+        if given not in VALID_LABELS:
+            bad.append(f"line {n}: unknown human_label {given!r}")
+            continue
+        reviewed.append((row, given))
+    judge = [r["label"] for r, _ in reviewed]
+    human = [h for _, h in reviewed]
+    agree = sum(a == b for a, b in zip(judge, human, strict=True))
+    confusion: dict[str, Counter[str]] = {}
+    for a, b in zip(judge, human, strict=True):
+        confusion.setdefault(b, Counter())[a] += 1
+    return {
+        "reviewed": len(reviewed),
+        "judge_accuracy": agree / len(reviewed) if reviewed else None,
+        "kappa": cohens_kappa(judge, human),
+        "confusion_human_to_judge": {k: dict(v) for k, v in sorted(confusion.items())},
+        "disagreements": [
+            {"item_id": r["item_id"], "theorem_id": r["theorem_id"], "judge": r["label"],
+             "human": h, "notes": r.get("notes", "")}
+            for r, h in reviewed if r["label"] != h
+        ],
+        "invalid_rows": bad,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -72,7 +106,14 @@ def main(argv: list[str] | None = None) -> int:
     ag = sub.add_parser("agreement")
     ag.add_argument("a")
     ag.add_argument("b")
+    cmp = sub.add_parser("compare")
+    cmp.add_argument("csv")
     args = parser.parse_args(argv)
+
+    if args.cmd == "compare":
+        with open(args.csv, newline="") as f:
+            print(json.dumps(compare(list(csv.DictReader(f))), indent=2))
+        return 0
 
     if args.cmd == "export":
         rows = export_rows(json.loads(Path(args.results).read_text()))

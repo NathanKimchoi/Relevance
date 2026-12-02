@@ -10,6 +10,7 @@ import json
 from typing import Any
 
 from checker.models import Candidate, Report, Status, Work
+from checker.status import DEFAULT_THRESHOLDS
 
 STATUS_TEXT = {
     Status.PROVED.value: "Appears proved",
@@ -29,10 +30,13 @@ DISCLAIMER = (
 
 
 def confidence_words(confidence: float) -> str:
-    """Plain-language band. The numbers are the model's own, not calibrated probabilities."""
-    if confidence >= 0.85:
+    """Plain-language band, aligned with the status thresholds in status.py (0.7 / 0.5), so
+    a verdict that makes the headline "proved" is always at least "high". The numbers are the
+    model's own, not calibrated probabilities."""
+    t = DEFAULT_THRESHOLDS
+    if confidence >= t.resolve:
         return "high"
-    if confidence >= 0.6:
+    if confidence >= t.partial:
         return "medium"
     return "low"
 
@@ -70,6 +74,8 @@ def problems(report: Report) -> list[str]:
         out.append(f"{s.judge_errors} candidates could not be judged (errors or cost limit).")
     if s.rejected_verdicts:
         out.append(f"{s.rejected_verdicts} judge answers were unusable and were discarded.")
+    if s.fatal_error:
+        out.insert(0, s.fatal_error)
     if out or report.status.is_failure:
         out.append("Details are under Run details. Rerunning is free for everything cached.")
     return out

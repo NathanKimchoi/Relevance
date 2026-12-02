@@ -70,7 +70,7 @@ class CitationRetriever:
             f"checked {len(citing)} (most cited and newest)."
         )
 
-        matched = 0
+        matched = lookup_errors = 0
         for work in citing:
             try:
                 paper_id = self._find_in_index(work)
@@ -82,8 +82,11 @@ class CitationRetriever:
                 )
                 matched += 1
             except Exception as exc:
+                lookup_errors += 1
                 result.errors.append(f"reading citing paper {work.title[:60]!r} failed: {exc}")
                 result.leads.append(work)
+        # If every lookup failed, the theorem index is down: this path did not really run.
+        result.failed = bool(citing) and lookup_errors == len(citing)
         result.notes.append(
             f"{matched} of them were found in {self.index.name} "
             f"({len(result.candidates)} statements); {len(result.leads)} listed to check by hand."
