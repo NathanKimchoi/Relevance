@@ -1,5 +1,8 @@
 # Conjecture checker (MVP)
 
+> **Not a programmer?** Start with **[GETTING_STARTED.md](GETTING_STARTED.md)**: plain-English
+> setup for Windows and Mac, how to run a check, and how to send us feedback.
+
 Type a math conjecture; get back whether the literature appears to settle it, with the exact
 theorems and papers as evidence.
 
