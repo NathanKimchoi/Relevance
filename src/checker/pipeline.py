@@ -112,6 +112,7 @@ class Pipeline:
         self.retrievers = retrievers
         self.config = config or PipelineConfig()
         self.judge = Judge(self.llm, self.config.prompt_version)
+        self.last_candidates: list[Candidate] = []  # all merged candidates, for evaluation
 
     def estimate_llm_calls(self) -> int:
         """Upper bound on LLM calls for one conjecture: query generation plus the judge."""
@@ -134,6 +135,7 @@ class Pipeline:
             stats.notes.extend(getattr(r, "notes", []))
 
         candidates = merge_candidates(found)
+        self.last_candidates = candidates
         stats.candidates_found = len(candidates)
         kept, stats.skipped_by_gate = relevance_gate(
             candidates, self.config.max_candidates, self.config.min_score

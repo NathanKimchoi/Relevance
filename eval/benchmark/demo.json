@@ -1,0 +1,34 @@
+{
+  "description": "DEMO ONLY. Three items matching the built-in offline demo world, so the harness can be tested without network access. The real benchmark is written by people, never by Claude: add files next to this one following the schema in eval/README.md.",
+  "items": [
+    {
+      "id": "demo-planar",
+      "split": "dev",
+      "statement": "Every planar graph can be properly colored with four colors.",
+      "source": null,
+      "expected_status": "resolved",
+      "gold": [
+        {"theorem_id": "t-4ct", "paper_title": "[demo] Every planar map is four colorable", "label": "proves"},
+        {"theorem_id": "t-5ct", "paper_title": "[demo] Map colour theorem", "label": "partial"}
+      ]
+    },
+    {
+      "id": "demo-goldbach",
+      "split": "dev",
+      "statement": "Every even integer greater than 2 is the sum of two primes.",
+      "source": "[demo] Letter on sums of primes",
+      "expected_status": "partially_resolved",
+      "gold": [
+        {"theorem_id": "t-chen", "paper_title": "[demo] On the representation of large even integers", "label": "partial"}
+      ]
+    },
+    {
+      "id": "demo-open",
+      "split": "dev",
+      "statement": "Every widget is a gadget.",
+      "source": null,
+      "expected_status": "no_evidence_found",
+      "gold": []
+    }
+  ]
+}
