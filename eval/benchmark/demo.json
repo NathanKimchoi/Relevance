@@ -1,15 +1,15 @@
 {
-  "description": "DEMO ONLY. Three items matching the built-in offline demo world, so the harness can be tested without network access. The real benchmark is written by people, never by Claude: add files next to this one following the schema in eval/README.md.",
+  "description": "DEMO ONLY. Items matching the built-in offline demo world, so the harness can be tested without network access. The real benchmark is written by people, never by Claude: see eval/README.md and eval/drafts/.",
   "items": [
     {
       "id": "demo-planar",
       "split": "dev",
       "statement": "Every planar graph can be properly colored with four colors.",
       "source": null,
-      "expected_status": "resolved",
+      "expected_status": "proved",
       "gold": [
-        {"theorem_id": "t-4ct", "paper_title": "[demo] Every planar map is four colorable", "label": "proves"},
-        {"theorem_id": "t-5ct", "paper_title": "[demo] Map colour theorem", "label": "partial"}
+        {"paper": {"title": "[demo] Every planar map is four colorable"}, "label": "proves"},
+        {"paper": {"title": "[demo] Map colour theorem"}, "label": "partial"}
       ]
     },
     {
@@ -19,7 +19,7 @@
       "source": "[demo] Letter on sums of primes",
       "expected_status": "partially_resolved",
       "gold": [
-        {"theorem_id": "t-chen", "paper_title": "[demo] On the representation of large even integers", "label": "partial"}
+        {"paper": {"title": "[demo] On the representation of large even integers"}, "label": "partial"}
       ]
     },
     {

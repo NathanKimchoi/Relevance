@@ -3,6 +3,9 @@
     checker check "<conjecture>" [--source DOI|arXiv|title] [--offline] [--index-file F]
     checker search "<query>" [--offline] [--index-file F]
     checker index build <folder of .tex files> --out index.json [--slogans plain|llm]
+
+Exit codes: 0 = the check ran (any verdict), 2 = bad input or setup, 3 = the check failed or
+was incomplete (some sources or judgements failed), so the answer can't be relied on.
 """
 
 from __future__ import annotations
@@ -13,11 +16,12 @@ from pathlib import Path
 
 from checker.models import Conjecture
 from checker.pipeline import PipelineConfig
-from checker.report import to_json, to_markdown
+from checker.report import STATUS_TEXT, to_json, to_markdown
 from checker.settings import Settings, load_dotenv
 from checker.wiring import build_pipeline, make_index
 
 MAX_STATEMENT_CHARS = 2000
+EXIT_INCOMPLETE = 3
 
 
 def _err(message: str) -> None:
@@ -28,6 +32,9 @@ def _cmd_check(args: argparse.Namespace, settings: Settings) -> int:
     statement = args.statement.strip()
     if not statement or len(statement) > MAX_STATEMENT_CHARS:
         _err(f"The conjecture must be 1 to {MAX_STATEMENT_CHARS} characters.")
+        return 2
+    if args.max_candidates < 1:
+        _err("--max-candidates must be at least 1.")
         return 2
     pipeline = build_pipeline(
         settings,
@@ -42,14 +49,23 @@ def _cmd_check(args: argparse.Namespace, settings: Settings) -> int:
              "--max-candidates or raise the limit deliberately.")
         return 2
 
-    result = pipeline.run(Conjecture(statement, source=args.source))
-    text = to_json(result.report) if args.json else to_markdown(result.report)
+    def progress(message: str) -> None:
+        if args.verbose:
+            _err(f"... {message}")
+
+    result = pipeline.run(Conjecture(statement, source=args.source), progress)
+    report = result.report
+    text = to_json(report) if args.json else to_markdown(report)
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(text)
         _err(f"Report written to {args.out}")
     else:
         print(text)
+    if not report.stats.complete or report.status.is_failure:
+        _err(f"Warning: {STATUS_TEXT[report.status.value]}. Some sources or judgements "
+             "failed; see 'Problems' in the report.")
+        return EXIT_INCOMPLETE
     return 0
 
 
@@ -91,7 +107,15 @@ def _cmd_index_build(args: argparse.Namespace, settings: Settings) -> int:
     else:
         writer = PlainSloganWriter()
     builder = IndexBuilder(LatexTheoremExtractor(), writer, HashingEmbedder(dim=args.dim))
-    index, report = builder.build(DirectoryPaperSource(args.folder).papers())
+    folder = Path(args.folder)
+    if not folder.is_dir():
+        _err(f"Not a folder: {folder}")
+        return 2
+    index, report = builder.build(DirectoryPaperSource(folder).papers())
+    if report.statements == 0:
+        _err(f"No theorem statements found in {report.papers} .tex files in {folder}; "
+             "nothing written.")
+        return 1
     index.save(args.out)
     _err(f"Indexed {report.statements} statements from {report.papers} papers -> {args.out}")
     if report.papers_without_statements:
@@ -114,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--json", action="store_true", help="output JSON instead of Markdown")
     check.add_argument("--out", help="write the report to this file")
     check.add_argument("--max-candidates", type=int, default=30)
+    check.add_argument("-v", "--verbose", action="store_true", help="show progress")
     check.set_defaults(func=_cmd_check)
 
     search = sub.add_parser("search", help="raw theorem search results for a query")

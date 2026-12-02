@@ -9,7 +9,8 @@ Steps:
      sources have hundreds of citing works (661 for the four colour theorem paper), and
      resolutions are usually either landmark papers or recent ones.
   3. Look each one up in the TheoremIndex (by arXiv ID, else exact title) and take its
-     statements.
+     statements. Citing papers not in the index (often journal-only) are returned as
+     `leads`, so the report can list them for a manual check.
 
 Checked on real data (Kahn-Kalai, 2026-12-01): the source paper has 125 citing works and
 "A proof of the Kahn-Kalai conjecture" ranks 5th by citations, so step 2 reaches it.
@@ -23,7 +24,7 @@ from checker.text import normalise_title
 
 
 class CitationRetriever:
-    """Implements interfaces.Retriever."""
+    """Implements interfaces.Retriever. A failure on one citing paper skips only that paper."""
 
     name = "citations"
 
@@ -40,15 +41,30 @@ class CitationRetriever:
     def retrieve(self, conjecture: Conjecture, queries: list[str]) -> RetrievalResult:
         result = RetrievalResult()
         if not conjecture.source:
-            result.notes.append("No source paper given, so citation tracking was skipped.")
+            result.notes.append(
+                "No source paper given, so citation tracking was skipped. Giving the paper "
+                "that stated the conjecture often finds results that word it differently."
+            )
             return result
 
-        source = self.citations.find_work(conjecture.source)
+        try:
+            source = self.citations.find_work(conjecture.source)
+        except Exception as exc:
+            result.errors.append(f"looking up the source paper failed: {exc}")
+            result.failed = True
+            return result
         if source is None:
-            result.notes.append(f"Source paper not found: {conjecture.source!r}.")
+            result.notes.append(
+                f"Source paper not found: {conjecture.source!r}. Try its DOI or arXiv ID."
+            )
             return result
 
-        citing, total = self._citing_works(source)
+        try:
+            citing, total = self._citing_works(source)
+        except Exception as exc:
+            result.errors.append(f"listing papers that cite {source.title!r} failed: {exc}")
+            result.failed = True
+            return result
         result.notes.append(
             f"Source paper: {source.title!r}. {total} papers cite it; "
             f"checked {len(citing)} (most cited and newest)."
@@ -56,14 +72,21 @@ class CitationRetriever:
 
         matched = 0
         for work in citing:
-            paper_id = self._find_in_index(work)
-            if paper_id is None:
-                continue
-            matched += 1
-            result.candidates.extend(self.index.statements_of(paper_id, f"citation:{work.id}"))
+            try:
+                paper_id = self._find_in_index(work)
+                if paper_id is None:
+                    result.leads.append(work)
+                    continue
+                result.candidates.extend(
+                    self.index.statements_of(paper_id, f"citation:{work.id}")
+                )
+                matched += 1
+            except Exception as exc:
+                result.errors.append(f"reading citing paper {work.title[:60]!r} failed: {exc}")
+                result.leads.append(work)
         result.notes.append(
             f"{matched} of them were found in {self.index.name} "
-            f"({len(result.candidates)} statements)."
+            f"({len(result.candidates)} statements); {len(result.leads)} listed to check by hand."
         )
         return result
 

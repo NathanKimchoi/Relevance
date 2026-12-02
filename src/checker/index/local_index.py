@@ -72,7 +72,8 @@ class LocalIndex:
             slogan=self.slogans.get(s.statement_id),
             theorem_type=s.kind,
             link=p.link if p else None,
-            paper=Paper(title=p.title, id=p.paper_id, year=p.year, link=p.link, source="local")
+            paper=Paper(title=p.title, id=p.paper_id, year=p.year, link=p.link, source="local",
+                        arxiv_id=p.arxiv_id)
             if p
             else None,
             score=round(score, 4),

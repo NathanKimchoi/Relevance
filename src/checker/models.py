@@ -25,9 +25,17 @@ class Label(StrEnum):
 class Status(StrEnum):
     """Overall status reported for a conjecture."""
 
-    RESOLVED = "resolved"
-    PARTIALLY_RESOLVED = "partially_resolved"
-    NO_EVIDENCE = "no_evidence_found"
+    PROVED = "proved"  # a theorem proves it (confidently)
+    DISPROVED = "disproved"  # a theorem or counterexample refutes it (confidently)
+    CONFLICTING = "conflicting"  # confident evidence both ways: needs a person
+    PARTIALLY_RESOLVED = "partially_resolved"  # special cases, weaker forms, bounds
+    NO_EVIDENCE = "no_evidence_found"  # every source worked and nothing relevant was found
+    INCOMPLETE = "incomplete"  # nothing found, but some source failed: can't say "no evidence"
+    CHECK_FAILED = "check_failed"  # every source failed: no answer at all
+
+    @property
+    def is_failure(self) -> bool:
+        return self in (Status.INCOMPLETE, Status.CHECK_FAILED)
 
 
 # ---------------------------------------------------------------- inputs
@@ -53,6 +61,7 @@ class Paper:
     primary_category: str | None = None
     citations: int | None = None
     journal_published: bool | None = None
+    arxiv_id: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> Paper | None:
@@ -67,6 +76,7 @@ class Paper:
             primary_category=data.get("primary_category"),
             citations=data.get("citations"),
             journal_published=data.get("journal_published"),
+            arxiv_id=data.get("arxiv_id"),
         )
 
 
@@ -89,6 +99,13 @@ class Work:
     doi: str | None = None
     arxiv_id: str | None = None
     cited_by_count: int | None = None
+    venue: str | None = None
+
+    @property
+    def link(self) -> str | None:
+        if self.doi:
+            return self.doi if self.doi.startswith("http") else f"https://doi.org/{self.doi}"
+        return f"https://arxiv.org/abs/{self.arxiv_id}" if self.arxiv_id else None
 
 
 @dataclass
@@ -107,7 +124,11 @@ class Candidate:
 
     @property
     def found_by_citation(self) -> bool:
-        return any(tag.startswith("citation") for tag in self.retrieved_by)
+        return any(tag.startswith("citation:") for tag in self.retrieved_by)
+
+    @property
+    def found_by_search(self) -> bool:
+        return any(tag.startswith(("search:", "dependency:")) for tag in self.retrieved_by)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Candidate:
@@ -126,10 +147,18 @@ class Candidate:
 
 @dataclass
 class RetrievalResult:
-    """What a retriever returns: candidates plus plain-language notes for the report."""
+    """What a retriever returns.
+
+    `errors` are partial failures (one query, one paper) the retriever worked around.
+    `leads` are papers worth a manual look that the retriever couldn't read itself, e.g.
+    papers citing the source that aren't in the theorem index (often journal-only).
+    """
 
     candidates: list[Candidate] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    leads: list[Work] = field(default_factory=list)
+    failed: bool = False  # True when the retriever couldn't do its job at all
 
 
 # ---------------------------------------------------------------- judgement and report
@@ -170,11 +199,18 @@ class RunStats:
     candidates_found: int = 0
     candidates_judged: int = 0
     skipped_by_gate: int = 0
-    rejected_verdicts: int = 0
+    rejected_verdicts: int = 0  # judge answered, but unusably (bad JSON, fake quote...)
+    judge_errors: int = 0  # judge couldn't answer (network, budget...)
     unrelated: int = 0
     llm_calls: int = 0
+    failed_sources: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+
+    @property
+    def complete(self) -> bool:
+        """True when every source worked and every chosen candidate got a usable verdict."""
+        return not self.failed_sources and not self.judge_errors and not self.rejected_verdicts
 
 
 @dataclass
@@ -186,6 +222,7 @@ class Report:
     summary: str
     evidence: list[Evidence]
     stats: RunStats
+    leads: list[Work] = field(default_factory=list)  # papers to check by hand
     created_at: str = field(
         default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
     )
@@ -199,9 +236,11 @@ class RunResult:
     """Everything one pipeline run produced, for evaluation and debugging.
 
     `report` is what users see; `candidates` is every merged candidate before the gate;
-    `judged` is every judged candidate, including those labelled unrelated.
+    `ranked` is the gate's order (what was sent to the judge, best first); `judged` is every
+    judged candidate, including those labelled unrelated.
     """
 
     report: Report
     candidates: list[Candidate]
     judged: list[Evidence]
+    ranked: list[Candidate] = field(default_factory=list)

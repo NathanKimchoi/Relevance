@@ -1,0 +1,93 @@
+{
+  "description": "DRAFT, NOT VERIFIED. Suggested first test set from an AI reviewer (2026-12-01), each item chosen to probe a different failure mode. Before using: two people check every statement, identifier, year and expected status against the papers, fill in 'labellers', and only then copy the item into eval/benchmark/. Statements are paraphrases and must be checked against the original wording.",
+  "items": [
+    {
+      "id": "kahn-kalai",
+      "split": "dev",
+      "probes": "citation path; resolving paper is the 5th most-cited citing work",
+      "statement": "There is a universal constant K such that for every finite set X and every nontrivial increasing family F of subsets of X, the threshold p_c(F) is at most K q(F) log l(F), where q(F) is the expectation threshold and l(F) is the size of a largest minimal element of F.",
+      "source": "Thresholds and Expectation Thresholds",
+      "expected_status": "proved",
+      "resolved_on": "2022-03-31",
+      "gold": [{"paper": {"arxiv_id": "2203.17207", "title": "A proof of the Kahn-Kalai conjecture"}, "label": "proves"}],
+      "needs_verification": true
+    },
+    {
+      "id": "sensitivity",
+      "split": "dev",
+      "probes": "different notation: the theorem is about induced subgraphs of the hypercube, not sensitivity",
+      "statement": "The sensitivity of every Boolean function is bounded below by a polynomial in its block sensitivity.",
+      "source": null,
+      "expected_status": "proved",
+      "resolved_on": "2019-07-01",
+      "gold": [{"paper": {"arxiv_id": "1907.00847", "title": "Induced subgraphs of hypercubes and a proof of the Sensitivity Conjecture"}, "label": "implies"}],
+      "needs_verification": true
+    },
+    {
+      "id": "hedetniemi",
+      "split": "dev",
+      "probes": "false conjecture with a counterexample",
+      "statement": "For all finite graphs G and H, the chromatic number of the tensor product G x H equals the minimum of the chromatic numbers of G and H.",
+      "source": null,
+      "expected_status": "disproved",
+      "resolved_on": "2019-05-06",
+      "gold": [{"paper": {"arxiv_id": "1905.02167", "title": "Counterexamples to Hedetniemi's conjecture"}, "label": "disproves"}],
+      "needs_verification": true
+    },
+    {
+      "id": "bunkbed",
+      "split": "dev",
+      "probes": "recent counterexample",
+      "statement": "In the bunkbed graph of any finite graph, with each edge kept independently with probability p, a vertex is at least as likely to be connected to another vertex on its own level as to that vertex's copy on the other level.",
+      "source": null,
+      "expected_status": "disproved",
+      "resolved_on": "2024-10-03",
+      "gold": [{"paper": {"arxiv_id": "2410.02545", "title": "The bunkbed conjecture is false"}, "label": "disproves"}],
+      "needs_verification": true
+    },
+    {
+      "id": "kakeya-r3",
+      "split": "dev",
+      "probes": "very recent result: is it in the index yet?",
+      "statement": "Every Kakeya set in three-dimensional Euclidean space has Hausdorff dimension 3.",
+      "source": null,
+      "expected_status": "proved",
+      "resolved_on": "2025-02-24",
+      "gold": [{"paper": {"arxiv_id": "2502.17655"}, "label": "proves"}],
+      "needs_verification": true
+    },
+    {
+      "id": "erdos-faber-lovasz",
+      "split": "dev",
+      "probes": "proves vs partial: proved for all sufficiently large n",
+      "statement": "If n complete graphs, each with exactly n vertices, pairwise share at most one vertex, then the edges of their union can be properly coloured with n colours.",
+      "source": null,
+      "expected_status": "partially_resolved",
+      "resolved_on": "2021-01-12",
+      "gold": [{"paper": {"arxiv_id": "2101.04698", "title": "A proof of the Erdős-Faber-Lovász conjecture"}, "label": "partial"}],
+      "needs_verification": true
+    },
+    {
+      "id": "four-colour",
+      "split": "dev",
+      "probes": "original is journal-only (Appel and Haken, Illinois J. Math. 1977); does it cite that or an arXiv restatement?",
+      "statement": "Every planar graph can be properly coloured with four colours.",
+      "source": null,
+      "expected_status": "proved",
+      "resolved_on": "1976-09-01",
+      "gold": [{"paper": {"title": "Every planar map is four colorable"}, "label": "proves"}],
+      "needs_verification": true
+    },
+    {
+      "id": "union-closed",
+      "split": "dev",
+      "probes": "still open; only constant-fraction versions are proved: must not over-claim",
+      "statement": "For every finite union-closed family of sets other than the family containing only the empty set, some element belongs to at least half of the sets.",
+      "source": null,
+      "expected_status": "partially_resolved",
+      "resolved_on": null,
+      "gold": [{"paper": {"arxiv_id": "2211.09055"}, "label": "partial"}],
+      "needs_verification": true
+    }
+  ]
+}

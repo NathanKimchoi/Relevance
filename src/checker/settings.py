@@ -38,9 +38,12 @@ class Settings:
     max_llm_calls: int = 500
     cache_dir: str = ".cache"
     openalex_cache_days: float = 30.0  # citation lists go stale; refetch after this
-    judge_prompt_version: str = "v1"
+    judge_prompt_version: str = "v2"
     n_queries: int = 4
     max_citing_papers: int = 30
+    expand_dependencies: bool = False  # follow /graph/statement links (not yet checked live)
+    llm_cutoff: str = ""  # YYYY-MM-DD training cutoff of the judge model, for evaluation
+    feedback_file: str = "feedback/feedback.jsonl"  # where "this verdict is wrong" goes
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -63,4 +66,7 @@ class Settings:
             judge_prompt_version=e.get("CHECKER_JUDGE_PROMPT") or d.judge_prompt_version,
             n_queries=int(e.get("CHECKER_N_QUERIES") or d.n_queries),
             max_citing_papers=int(e.get("CHECKER_MAX_CITING_PAPERS") or d.max_citing_papers),
+            expand_dependencies=e.get("CHECKER_EXPAND_DEPENDENCIES", "") in ("1", "true", "yes"),
+            llm_cutoff=e.get("CHECKER_LLM_CUTOFF", ""),
+            feedback_file=e.get("CHECKER_FEEDBACK_FILE") or d.feedback_file,
         )

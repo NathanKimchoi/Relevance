@@ -218,7 +218,7 @@ def test_same_pipeline_runs_on_our_own_index():
     index, _ = built_index(ScriptedSlogans())
     pipeline = Pipeline(StatementOnlyQueries(), [SearchRetriever(index)], KeywordJudge())
     report = pipeline.run(Conjecture("Every planar graph can be coloured with four colours")).report
-    assert report.status is Status.RESOLVED
+    assert report.status is Status.PROVED
     paper = report.evidence[0].candidate.paper
     assert paper is not None and paper.source == "local"
 

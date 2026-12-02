@@ -19,7 +19,7 @@ from checker.models import Candidate, Conjecture, Label, Verdict
 from checker.text import collapse_whitespace
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
-DEFAULT_PROMPT_VERSION = "v1"
+DEFAULT_PROMPT_VERSION = "v2"
 
 
 class JudgeError(ValueError):
@@ -42,38 +42,82 @@ def load_prompt(version: str = DEFAULT_PROMPT_VERSION) -> Prompt:
     return Prompt(version, match.group(1).strip(), match.group(2).strip())
 
 
+MIN_QUOTE_CHARS = 12  # non-space characters; "For all" or "$n$" is not evidence
+
+
 def quote_is_verbatim(quote: str, body: str) -> bool:
     """True if `quote` appears in `body`, ignoring differences in whitespace only."""
     q = collapse_whitespace(quote)
     return bool(q) and q in collapse_whitespace(body)
 
 
-def parse_verdict(text: str, candidate: Candidate, prompt_version: str) -> Verdict:
-    """Turn the judge's raw reply into a Verdict, or raise JudgeError."""
-    match = re.search(r"\{.*\}", text, re.DOTALL)
-    if not match:
-        raise JudgeError("no JSON object in judge output")
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError as exc:
-        raise JudgeError(f"invalid JSON: {exc}") from exc
-    if not isinstance(data, dict):
-        raise JudgeError("judge output is not a JSON object")
+def quote_is_meaningful(quote: str, body: str) -> bool:
+    """Long enough to carry a claim, unless the whole theorem is shorter than that."""
+    q = collapse_whitespace(quote)
+    return len(q.replace(" ", "")) >= MIN_QUOTE_CHARS or q == collapse_whitespace(body)
 
+
+def latex_safe_json(text: str) -> str:
+    """Escape backslashes that LLMs leave raw in JSON strings, e.g. "\\binom" or "\\leq".
+
+    A backslash followed by two letters is a LaTeX command, not a JSON escape (JSON's \\b,
+    \\f, \\n, \\r, \\t, \\u would otherwise silently eat "\\binom", "\\frac", "\\nu"...).
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        nxt = text[i + 1 : i + 2]
+        if nxt == "\\":
+            out.append("\\\\")
+            i += 2
+        elif nxt and nxt in '"/bfnrtu' and not text[i + 1 : i + 3].isalpha():
+            out.append(ch)
+            i += 1
+        else:
+            out.append("\\\\")
+            i += 1
+    return "".join(out)
+
+
+def _json_objects(text: str) -> list[dict]:
+    """Every way of reading the first JSON object in `text`: as written, then LaTeX-safe.
+
+    Text before the object and anything after it (notes, a second object) is ignored.
+    """
+    start = text.find("{")
+    if start < 0:
+        return []
+    found = []
+    for variant in (text[start:], latex_safe_json(text[start:])):
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(variant)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            found.append(obj)
+    return found
+
+
+def _verdict(data: dict, candidate: Candidate, prompt_version: str) -> Verdict:
     try:
         label = Label(str(data.get("label", "")).strip().lower())
     except ValueError as exc:
         raise JudgeError(f"unknown label {data.get('label')!r}") from exc
-
     quote = str(data.get("quote") or "")
-    if label is not Label.UNRELATED and not quote_is_verbatim(quote, candidate.body):
-        raise JudgeError("quote is not a verbatim substring of the theorem")
-
+    if label is not Label.UNRELATED:
+        if not quote_is_verbatim(quote, candidate.body):
+            raise JudgeError("quote is not a verbatim substring of the theorem")
+        if not quote_is_meaningful(quote, candidate.body):
+            raise JudgeError(f"quote too short to be evidence: {quote!r}")
     try:
         confidence = min(1.0, max(0.0, float(data.get("confidence", 0))))
     except (TypeError, ValueError) as exc:
         raise JudgeError("confidence is not a number") from exc
-
     return Verdict(
         candidate_id=candidate.theorem_id,
         label=label,
@@ -82,6 +126,25 @@ def parse_verdict(text: str, candidate: Candidate, prompt_version: str) -> Verdi
         confidence=confidence,
         prompt_version=prompt_version,
     )
+
+
+def parse_verdict(text: str, candidate: Candidate, prompt_version: str) -> Verdict:
+    """Turn the judge's raw reply into a Verdict, or raise JudgeError.
+
+    Tries the JSON as written first, then with raw LaTeX backslashes escaped, and keeps the
+    first reading that passes every check.
+    """
+    readings = _json_objects(text)
+    if not readings:
+        raise JudgeError("no JSON object in judge output")
+    first_error: JudgeError | None = None
+    for data in readings:
+        try:
+            return _verdict(data, candidate, prompt_version)
+        except JudgeError as exc:
+            first_error = first_error or exc
+    assert first_error is not None
+    raise first_error
 
 
 class LLMJudge:

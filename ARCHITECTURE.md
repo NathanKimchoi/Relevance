@@ -37,19 +37,28 @@ components; nothing passes raw API JSON beyond `sources/`.
 | 1. Search queries from the conjecture | `queries.py` | `QueryGenerator` | `LLMQueryGenerator` |
 | 2a. Text search | `retrieval/search.py` | `Retriever` over a `TheoremIndex` | Theorem Search API |
 | 2b. Papers citing the source | `retrieval/citations.py` | `Retriever` over `CitationSource` + `TheoremIndex` | OpenAlex + Theorem Search |
-| 3. Merge duplicates | `retrieval/merge.py` | — | — |
-| 4. Pick what to judge | `judge/gate.py` | — | citations first, then score |
-| 5. Judge each candidate | `judge/judge.py` | `Judge` | `LLMJudge` + `prompts/v1.md` |
-| 6. Overall status | `status.py` | — | thresholds 0.7 / 0.5 |
-| 7. Report | `report.py` | — | Markdown / JSON |
+| 3. Expand (optional) | `retrieval/dependencies.py` | `CandidateExpander` over a `StatementGraph` | off by default |
+| 4. Merge duplicates | `retrieval/merge.py` | — | — |
+| 5. Pick what to judge | `judge/gate.py` | — | both-path first, then search and citation queues alternate; ≤3 per citing paper |
+| 6. Judge each candidate | `judge/judge.py` | `Judge` | `LLMJudge` + `prompts/v2.md` |
+| 7. Overall status | `status.py` | — | proved / disproved / conflicting / partial / no evidence / incomplete / check failed |
+| 8. Report | `report.py` | — | Markdown / JSON, problems banner, papers to check by hand |
 
-`Pipeline.run` returns a `RunResult`: the user-facing `Report`, plus every candidate and
-every verdict (including "unrelated") for evaluation and debugging.
+`Pipeline.run` returns a `RunResult`: the user-facing `Report`, plus every candidate, the
+gate's order and every verdict (including "unrelated") for evaluation and debugging. It also
+takes a `progress` callback, which the web page uses to show the current stage.
 
 ## Error handling
 
-- A failing retriever is recorded in the report and the run continues with the others.
-- Unusable judge output raises `JudgeError`; the candidate is skipped and counted.
+Nothing that goes wrong inside a stage stops the run, and a run where something failed can
+never be reported as "no evidence found".
+
+- Retrievers isolate failures per query and per citing paper; a retriever is "failed" only
+  when nothing worked (`RetrievalResult.failed`). Partial failures go in `errors`.
+- Unusable judge output raises `JudgeError` (counted as `rejected_verdicts`); any other judge
+  exception (network, provider) is caught per candidate (counted as `judge_errors`).
+- `RunStats.complete` is false when a source failed or a candidate went unjudged;
+  `status.decide_status` then returns `incomplete` or `check_failed` instead of "no evidence".
 - HTTP: 429/5xx and connection errors are retried 3 times with growing waits; 404 becomes
   `NotFound` (treated as "not found", not as a failure).
 - Cost: `Budget` caps real LLM calls per run; the CLI and evaluation refuse to start when
@@ -69,7 +78,7 @@ Each recipe is self-contained. Write the class, add tests next to the existing o
 | LLM slogans at scale | `SloganWriter.write()` | `index/slogans.py` | `LLMSloganWriter`, `PlainSloganWriter` |
 | Real embedding model (Qwen3-Embedding) | `Embedder.embed()` | `index/embed.py` | `HashingEmbedder` (toy) |
 | pgvector store | `VectorStore.add()/search()` | `index/store.py` | `InMemoryVectorStore` |
-| Dependency graph | a new `Retriever` that expands top candidates with the statements they use | `retrieval/` | Theorem Search exposes `/graph/statement/{id}` |
+| Dependency graph (own index) | `StatementGraph.neighbours()` on `LocalIndex` | `index/local_index.py` | `DependencyExpander` + Theorem Search version exist |
 | Second citation source (Semantic Scholar) | `CitationSource` | `sources/` | `OpenAlexCitations` |
 | A different judge (e.g. two models voting) | `Judge.judge()` | `judge/` | `LLMJudge` |
 | Judge prompt v2 | add `judge/prompts/v2.md` | — | set `CHECKER_JUDGE_PROMPT=v2` |
@@ -86,7 +95,7 @@ the saved `"embedder"` block and to `LocalIndex.load`.
 ## Checks
 
 ```
-pytest        # 119 tests, no network
+pytest        # 157 tests, no network
 ruff check .  # style and common bugs
 mypy          # types, including that every implementation matches its interface
 ```

@@ -23,7 +23,7 @@ from typing import Any
 
 from checker.interfaces import HttpClient
 from checker.models import Candidate, Paper, PaperRef
-from checker.text import collapse_whitespace, strip_arxiv_version
+from checker.text import arxiv_id_from_link, collapse_whitespace, strip_arxiv_version
 
 DEFAULT_URL = "https://api.theoremsearch.com"
 
@@ -55,7 +55,15 @@ def paper_from_record(record: dict[str, Any] | None) -> Paper | None:
         primary_category=record.get("primary_category") or (categories[0] if categories else None),
         citations=record.get("citations", record.get("citation_count")),
         journal_published=record.get("journal_published"),
+        arxiv_id=_arxiv_id(record),
     )
+
+
+def _arxiv_id(record: dict[str, Any]) -> str | None:
+    """arXiv ID from external_id (when the source is arXiv) or an arxiv.org link."""
+    if str(record.get("source") or "").lower() == "arxiv" and record.get("external_id"):
+        return strip_arxiv_version(str(record["external_id"]))
+    return arxiv_id_from_link(record.get("url") or record.get("link"))
 
 
 def candidate_from_record(
@@ -99,7 +107,7 @@ def _candidates(records: list[dict[str, Any]], tag: str, paper: dict | None = No
 
 
 class TheoremSearchIndex:
-    """Implements interfaces.TheoremIndex on top of the Theorem Search API.
+    """Implements interfaces.TheoremIndex and interfaces.StatementGraph (Theorem Search API).
 
     mode="graph" uses GET /graph/embedding (verified live); "search" uses POST /search.
     """
@@ -145,3 +153,18 @@ class TheoremSearchIndex:
             if (s.get("formality") or "informal") == "informal"  # skip Lean declarations
         ]
         return _candidates(informal, retrieved_by, paper=data.get("paper") or {})
+
+    def neighbours(self, statement_id: str, retrieved_by: str) -> list[Candidate]:
+        """Statements linked to this one in the dependency graph (documented, not yet
+        checked live). The response is read defensively: {"statement", "neighbors"} where
+        each neighbour is a statement record, possibly nested under "statement"."""
+        data = self.http.get_json(
+            f"{self.base_url}/graph/statement/{statement_id}",
+            {"direction": "both", "formality": "informal"},
+        )
+        records = []
+        for n in data.get("neighbors") or data.get("neighbours") or []:
+            record = n.get("statement") if isinstance(n.get("statement"), dict) else n
+            if (record.get("formality") or "informal") == "informal":
+                records.append(record)
+        return _candidates(records, retrieved_by)

@@ -53,3 +53,23 @@ def arxiv_id_from_link(value: str | None) -> str | None:
         return None
     m = _ARXIV_DOI_RE.search(value) or _ARXIV_URL_RE.search(value)
     return strip_arxiv_version(m.group(1)) if m else None
+
+
+_STOPWORDS = frozenset(
+    "a an the of is are be and or to in for with that this any every each let then if on at "
+    "by as its it we there such which where when all some not no from has have can".split()
+)
+
+
+def content_words(text: str) -> set[str]:
+    """Lower-case words of 2+ letters, without stopwords or LaTeX command names."""
+    text = re.sub(r"\\[a-zA-Z]+", " ", text)
+    return {w for w in re.findall(r"[a-z][a-z0-9]+", text.lower()) if w not in _STOPWORDS}
+
+
+def word_overlap(a: str, b: str) -> float:
+    """Cheap similarity in [0, 1]: shared content words, normalised (cosine on word sets)."""
+    wa, wb = content_words(a), content_words(b)
+    if not wa or not wb:
+        return 0.0
+    return len(wa & wb) / (len(wa) * len(wb)) ** 0.5

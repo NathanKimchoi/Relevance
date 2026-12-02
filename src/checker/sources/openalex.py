@@ -30,6 +30,7 @@ def work_from_record(record: dict[str, Any]) -> Work:
         arxiv = arxiv_id_from_link(value)
         if arxiv:
             break
+    venue = ((record.get("primary_location") or {}).get("source") or {}).get("display_name")
     return Work(
         id=str(record["id"]),
         title=record.get("display_name") or record.get("title") or "",
@@ -37,6 +38,7 @@ def work_from_record(record: dict[str, Any]) -> Work:
         doi=record.get("doi"),
         arxiv_id=arxiv,
         cited_by_count=record.get("cited_by_count"),
+        venue=venue,
     )
 
 

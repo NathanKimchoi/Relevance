@@ -7,7 +7,7 @@ from checker.models import Conjecture, RetrievalResult
 
 
 class SearchRetriever:
-    """Implements interfaces.Retriever."""
+    """Implements interfaces.Retriever. One failing query doesn't stop the others."""
 
     name = "search"
 
@@ -17,10 +17,16 @@ class SearchRetriever:
 
     def retrieve(self, conjecture: Conjecture, queries: list[str]) -> RetrievalResult:
         result = RetrievalResult()
+        succeeded = 0
         for query in queries:
-            result.candidates.extend(self.index.search(query, n_results=self.n_results))
+            try:
+                result.candidates.extend(self.index.search(query, n_results=self.n_results))
+                succeeded += 1
+            except Exception as exc:
+                result.errors.append(f"{self.index.name} search failed for {query[:60]!r}: {exc}")
+        result.failed = succeeded == 0 and bool(queries)
         result.notes.append(
-            f"Searched {self.index.name} with {len(queries)} queries; "
+            f"Searched {self.index.name} with {succeeded} of {len(queries)} queries; "
             f"{len(result.candidates)} results before de-duplication."
         )
         return result

@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from checker.judge.gate import relevance_gate
+from checker.judge.gate import GateConfig, relevance_gate
 from checker.judge.judge import JudgeError, LLMJudge, load_prompt, parse_verdict, quote_is_verbatim
 from checker.models import Candidate, Conjecture, Label, PaperRef, Work
 from checker.offline import FakeHttp, FakeLLM
@@ -126,11 +126,12 @@ def answer(**kw):
                        "quote": "at most four colors", "confidence": 0.9, **kw})
 
 
-def test_prompt_v1_loads_and_includes_candidate():
-    prompt = load_prompt("v1")
-    assert prompt.version == "v1" and "mathematician" in prompt.system
-    text = LLMJudge(FakeLLM()).build_prompt(Conjecture("C"), CAND)
-    assert "Candidate ID: t-4ct" in text and BODY in text
+def test_prompts_load_and_v2_is_default():
+    assert load_prompt("v1").version == "v1"
+    judge = LLMJudge(FakeLLM())
+    assert judge.prompt.version == "v2"
+    text = judge.build_prompt(Conjecture("C"), CAND)
+    assert "Candidate ID: t-4ct" in text and BODY in text and "write every backslash" in text
 
 
 def test_prompt_formatting_survives_braces_in_theorem_text():
@@ -143,29 +144,83 @@ def test_valid_verdict_and_clamping():
     assert v.label is Label.PROVES and v.confidence == 1.0
 
 
+def test_trailing_text_after_json_is_ignored():
+    v = parse_verdict(answer() + "\nNote: I am fairly sure. {extra}", CAND, "v1")
+    assert v.label is Label.PROVES
+
+
+def test_raw_latex_backslashes_are_tolerated():
+    body = r"For all $n \geq 1$ we have $\binom{2n}{n} \leq 4^n$ and $\nu(G) \leq 2$."
+    cand = Candidate("t", body)
+    raw = ('{"label": "partial", "justification": "bound", '
+           r'"quote": "$\binom{2n}{n} \leq 4^n$ and $\nu(G) \leq 2$", "confidence": 0.7}')
+    assert parse_verdict(raw, cand, "v2").quote == r"$\binom{2n}{n} \leq 4^n$ and $\nu(G) \leq 2$"
+    escaped = json.dumps({"label": "partial", "justification": "b",
+                          "quote": r"$\binom{2n}{n} \leq 4^n$", "confidence": 0.7})
+    assert parse_verdict(escaped, cand, "v2").label is Label.PARTIAL
+
+
 @pytest.mark.parametrize("bad", [
     "no json", answer(label="maybe"), answer(confidence="high"),
     answer(quote="at most 4 colours"), answer(quote=""), "[1, 2]", "{not json}",
+    answer(quote="Every"), answer(quote="four colors"),
 ])
 def test_bad_outputs_rejected(bad):
     with pytest.raises(JudgeError):
         parse_verdict(bad, CAND, "v1")
 
 
-def test_quote_rules():
+def test_short_quote_allowed_when_it_is_the_whole_theorem():
+    short = Candidate("s", "$G$ is 4-colourable")
+    assert parse_verdict(answer(quote="$G$ is 4-colourable"), short, "v").label is Label.PROVES
     assert quote_is_verbatim("proper   vertex\ncoloring", BODY)
     assert parse_verdict(answer(label="unrelated", quote=""), CAND, "v1").label is Label.UNRELATED
 
 
 # ------------------------------------------------------------------ gate
 
+GATE = GateConfig(max_candidates=30, per_paper_cap=3)
 
-def test_gate_citations_first_then_score_and_min_score():
-    cs = [
-        Candidate("a", "x", score=0.9, retrieved_by=["search:q"]),
-        Candidate("b", "x", score=0.0, retrieved_by=["citation:W1"]),
-        Candidate("c", "x", score=0.5, retrieved_by=["search:q"]),
-        Candidate("d", "x", score=0.05, retrieved_by=["search:q"]),
-    ]
-    kept, skipped = relevance_gate(cs, max_candidates=2, min_score=0.1)
-    assert [c.theorem_id for c in kept] == ["b", "a"] and skipped == 2
+
+def _citing(paper, n, words="lemma about something else"):
+    return [Candidate(f"{paper}-{i}", f"Statement {i}: {words}.", score=0.0,
+                      retrieved_by=[f"citation:{paper}"]) for i in range(n)]
+
+
+def test_gate_no_longer_starves_search_or_late_citing_papers():
+    """Reviewer's case: 5 citing papers x 12 statements + 10 strong search hits. The resolving
+    statement is in the 5th citing paper. Before the fix, papers 1-3 filled all 30 slots."""
+    conjecture = ("threshold of every monotone property is within a log factor of "
+                  "expectation threshold")
+    cands = []
+    for p in range(1, 5):
+        cands += _citing(f"W{p}", 12)
+    cands += _citing("W5", 11)
+    cands.append(Candidate("W5-key", "The threshold of every monotone property is at most "
+                           "K times its expectation threshold times a log factor.",
+                           retrieved_by=["citation:W5"]))
+    cands += [Candidate(f"s{i}", f"Search result {i}.", score=0.9 - i / 100,
+                        retrieved_by=["search:q"]) for i in range(10)]
+    kept, skipped = relevance_gate(cands, conjecture, GATE)
+    ids = [c.theorem_id for c in kept]
+    assert "W5-key" in ids[:2]  # most similar citation statement comes first in its queue
+    assert sum(1 for i in ids if i.startswith("s")) == 10  # every search hit judged
+    for p in range(1, 6):  # no citing paper contributes more than the cap
+        assert sum(1 for i in ids if i.startswith(f"W{p}-")) <= 3
+    assert len(kept) == 25 and skipped == len(cands) - 25
+
+
+def test_gate_both_paths_first_then_alternates():
+    both = Candidate("both", "x", score=0.1, retrieved_by=["search:q", "citation:W"])
+    s = [Candidate(f"s{i}", "x", score=0.5 - i / 10, retrieved_by=["search:q"]) for i in range(3)]
+    c = _citing("W2", 3, words="relevant words here")
+    kept, _ = relevance_gate([*s, *c, both], "relevant words", GateConfig(max_candidates=5))
+    assert [k.theorem_id for k in kept][:3] == ["both", "s0", c[0].theorem_id]
+
+
+def test_gate_min_score_and_limits():
+    cs = [Candidate("lo", "x", score=0.05, retrieved_by=["search:q"]),
+          Candidate("hi", "x", score=0.5, retrieved_by=["search:q"])]
+    kept, skipped = relevance_gate(cs, "c", GateConfig(max_candidates=5, min_score=0.1))
+    assert [c.theorem_id for c in kept] == ["hi"] and skipped == 1
+    assert relevance_gate(cs, "c", GateConfig(max_candidates=0)) == ([], 2)

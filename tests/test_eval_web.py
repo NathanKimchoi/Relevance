@@ -1,9 +1,15 @@
-"""Evaluation harness and web page."""
+"""Evaluation harness, review tools, web page and JSON API."""
+
+import json
+import time
+
+import pytest
 
 from checker.models import (
     Candidate,
     Evidence,
     Label,
+    Paper,
     Report,
     RunResult,
     RunStats,
@@ -13,8 +19,23 @@ from checker.models import (
 from checker.settings import Settings
 from checker.web.app import create_app
 from checker.wiring import build_pipeline
-from eval.run_eval import Tally, evaluate, load_items, main, score_item, summary_markdown, wilson
-from tests.conftest import PLANAR
+from eval.review import agreement, cohens_kappa, export_rows
+from eval.review import main as review_main
+from eval.run_eval import (
+    aggregate,
+    evaluate,
+    gold_paper,
+    load_items,
+    main,
+    matches,
+    score_item,
+    summary_markdown,
+    validate_item,
+    wilson,
+)
+from tests.conftest import FIXTURES, PLANAR
+
+# ------------------------------------------------------------------ statistics and loading
 
 
 def test_wilson_interval():
@@ -30,50 +51,215 @@ def test_demo_file_only_used_offline():
     assert all(not i["id"].startswith("demo-") for i in load_items("dev", offline=False))
 
 
+def test_validation_rejects_ambiguous_or_unidentified_items():
+    with pytest.raises(ValueError, match="use 'proved' or 'disproved'"):
+        validate_item({"expected_status": "resolved"}, "x")
+    with pytest.raises(ValueError, match="needs a paper"):
+        validate_item({"expected_status": "proved", "gold": [{"label": "proves"}]}, "x")
+    validate_item({"expected_status": "disproved",
+                   "gold": [{"paper": {"arxiv_id": "1905.02167"}, "label": "disproves"}]}, "x")
+
+
+def test_draft_test_set_is_valid_but_marked_unverified():
+    items = json.loads((FIXTURES.parent.parent / "eval/drafts/first_test_set.json")
+                       .read_text())["items"]
+    for item in items:
+        validate_item(item, item["id"])
+        assert item["needs_verification"] is True
+
+
+# ------------------------------------------------------------------ matching gold papers
+
+
+def test_gold_matches_by_arxiv_id_title_or_theorem():
+    gold = gold_paper({"paper": {"arxiv_id": "arXiv:2203.17207v2",
+                                 "title": "A proof of the Kahn–Kalai conjecture"}})
+    assert gold["arxiv_id"] == "2203.17207"
+    by_id = Candidate("x", "b", paper=Paper(title="Different title", arxiv_id="2203.17207"))
+    by_title = Candidate("y", "b", paper=Paper(title="A proof of the Kahn-Kalai Conjecture"))
+    other = Candidate("z", "b", paper=Paper(title="Something else", arxiv_id="1111.11111"))
+    assert matches(by_id, gold) and matches(by_title, gold) and not matches(other, gold)
+    legacy = gold_paper({"paper_title": "[demo] Map colour theorem", "theorem_id": "t-5ct"})
+    assert matches(Candidate("t-5ct", "b"), legacy)
+
+
+# ------------------------------------------------------------------ scoring
+
+
+class FakePipeline:
+    """Returns a fixed RunResult: the gold paper is 3rd in the judge order, judged 'partial'."""
+
+    def __init__(self, failed=False):
+        self.failed = failed
+
+    def run(self, conjecture):
+        gold = Candidate("g", "body", paper=Paper("Gold", arxiv_id="2203.17207"),
+                         retrieved_by=["citation:W5"])
+        others = [Candidate(f"o{i}", "b", paper=Paper(f"O{i}"), retrieved_by=["search:q"])
+                  for i in range(2)]
+        ranked = [*others, gold]
+        judged = [Evidence(gold, Verdict("g", Label.PARTIAL, "", "body", 0.8, "v"))]
+        stats = RunStats(failed_sources=["search"] if self.failed else [])
+        status = Status.INCOMPLETE if self.failed else Status.PARTIALLY_RESOLVED
+        return RunResult(Report(conjecture, status, "s", [], stats), ranked, judged, ranked)
+
+
+ITEM = {"id": "kk", "statement": "s", "expected_status": "proved", "resolved_on": "2022-03-31",
+        "gold": [{"paper": {"arxiv_id": "2203.17207"}, "label": "proves"}]}
+
+
+def test_score_item_records_rank_path_and_judge_pair():
+    row = score_item(FakePipeline(), ITEM, cutoff="2025-01-01")  # type: ignore[arg-type]
+    assert row["first_gold_rank"] == 3 and row["paths_found"] == ["citation"]
+    assert row["judge_pairs"] == [["proves", "partial"]] and row["group"] == "before_cutoff"
+    assert row["status_correct"] is False and row["run_failed"] is False
+
+
+def test_aggregate_metrics():
+    rows = [score_item(FakePipeline(), ITEM, "2025-01-01")]  # type: ignore[arg-type]
+    res = aggregate(rows, offline=True)
+    assert res["recall_at_k"]["1"]["value"] == 0 and res["recall_at_k"]["5"]["value"] == 1
+    assert res["mrr"] == round(1 / 3, 3) and res["recall_by_path"]["citation"]["value"] == 1
+    assert res["judge_accuracy"]["value"] == 0 and res["contamination"]["before_cutoff"]["n"] == 1
+
+
+def test_failed_runs_are_excluded_from_status_accuracy():
+    item = {**ITEM, "expected_status": "no_evidence_found", "gold": []}
+    rows = [score_item(FakePipeline(failed=True), item)]  # type: ignore[arg-type]
+    res = aggregate(rows, offline=True)
+    assert res["runs_failed"] == 1 and res["status_accuracy"]["n"] == 0
+    assert "(run had failures)" in summary_markdown(res)
+
+
 def test_offline_eval_scores_demo_world():
     results = evaluate(load_items("dev", offline=True), build_pipeline(Settings(), offline=True),
                        offline=True)
-    assert results["status_accuracy"]["value"] == 1.0
-    assert results["retrieval_recall"]["value"] == 1.0
+    assert results["status_accuracy"]["value"] == 1.0 and results["runs_failed"] == 0
+    assert results["paper_recall"]["value"] == 1.0 and results["recall_at_k"]["30"]["value"] == 1
     assert results["judge_accuracy"]["n"] >= 2
     assert "Status accuracy: 100%" in summary_markdown(results)
 
 
-def test_gold_retrieved_but_not_judged_is_not_counted_as_a_judge_error():
-    class FakePipeline:
-        def run(self, conjecture):
-            cands = [Candidate("gold-1", "x"), Candidate("other", "y")]
-            judged = [Evidence(cands[1], Verdict("other", Label.UNRELATED, "", "", 0.9, "v"))]
-            report = Report(conjecture, Status.NO_EVIDENCE, "s", [], RunStats())
-            return RunResult(report, cands, judged)
+def test_eval_saves_incrementally_and_resumes(tmp_path, monkeypatch):
+    import eval.run_eval as run_eval
 
-    tally = Tally()
-    item = {"id": "x", "statement": "s", "expected_status": "resolved",
-            "gold": [{"theorem_id": "gold-1", "label": "proves"}]}
-    row = score_item(FakePipeline(), item, tally)  # type: ignore[arg-type]
-    assert tally.judge_n == 0 and tally.gold_retrieved_not_judged == 1
-    assert row["gold_retrieved"] is True and row["status_correct"] is False
+    monkeypatch.setattr(run_eval, "RESULTS_DIR", tmp_path)
+    assert main(["--offline"]) == 0
+    (log,) = tmp_path.glob("*.jsonl")
+    assert len(log.read_text().splitlines()) == 3
+    assert log.with_suffix(".json").exists() and log.with_suffix(".md").exists()
+    lines = log.read_text().splitlines()
+    log.write_text(lines[0] + "\n")  # pretend the run stopped after one item
+    assert main(["--offline", "--resume", str(log)]) == 0
+    assert len(log.read_text().splitlines()) == 3
 
 
 def test_live_eval_refuses_when_over_cost_limit(monkeypatch, tmp_path, capsys):
     bench = tmp_path / "b.json"
-    bench.write_text('{"items": [{"id": "a", "split": "dev", "statement": "s",'
-                     ' "expected_status": "resolved", "gold": []}]}')
+    bench.write_text(json.dumps({"items": [{**ITEM, "split": "dev"}]}))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
     assert main(["--files", str(bench), "--max-llm-calls", "5", "--no-save"]) == 2
     assert "Above --max-llm-calls=5" in capsys.readouterr().err
 
 
-def test_web_page_renders_report_and_validates_input():
+def test_eval_reports_benchmark_errors(tmp_path, capsys):
+    bench = tmp_path / "b.json"
+    bench.write_text(json.dumps({"items": [{**ITEM, "expected_status": "resolved"}]}))
+    assert main(["--files", str(bench), "--offline", "--no-save"]) == 2
+    assert "ambiguous" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------------ review tools
+
+
+def test_cohens_kappa():
+    assert cohens_kappa(["a", "b", "a", "b"], ["a", "b", "a", "b"]) == 1.0
+    assert cohens_kappa(["a", "a", "b", "b"], ["a", "b", "a", "b"]) == 0.0
+    assert cohens_kappa([], []) is None
+
+
+def test_agreement_and_export(tmp_path, capsys):
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps({"items": [{"id": "x", "expected_status": "proved"},
+                                       {"id": "y", "expected_status": "disproved"}]}))
+    b.write_text(json.dumps({"items": [{"id": "x", "expected_status": "proved"},
+                                       {"id": "y", "expected_status": "partially_resolved"}]}))
+    result = agreement(a, b)
+    assert result["agree"] == 1 and result["disagreements"][0]["id"] == "y"
+
+    results = aggregate([score_item(FakePipeline(), ITEM)], offline=True)  # type: ignore[arg-type]
+    assert export_rows(results)[0]["label"] == "partial"
+    res_file, out = tmp_path / "r.json", tmp_path / "r.csv"
+    res_file.write_text(json.dumps(results))
+    assert review_main(["export", str(res_file), "--out", str(out)]) == 0
+    assert out.read_text().splitlines()[0].startswith("item_id,theorem_id")
+
+
+# ------------------------------------------------------------------ web page and API
+
+
+def wait_for(client, path, timeout=5.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        resp = client.get(path)
+        if b"Checking" not in resp.data:
+            return resp
+        time.sleep(0.05)
+    raise AssertionError("job did not finish")
+
+
+def test_web_job_flow_progress_and_report():
     client = create_app(offline=True).test_client()
     assert b"Conjecture checker" in client.get("/").data
-    resp = client.post("/check", data={"statement": PLANAR.statement})
-    assert resp.status_code == 200 and b"Likely resolved" in resp.data and b"PROVES" in resp.data
-    assert client.post("/check", data={"statement": " "}).status_code == 400
-    assert client.post("/check", data={"statement": "x" * 2001}).status_code == 400
+    resp = client.post("/jobs", data={"statement": PLANAR.statement})
+    assert resp.status_code == 303 and "/jobs/" in resp.headers["Location"]
+    page = wait_for(client, resp.headers["Location"])
+    assert b"Appears proved" in page.data and b"PROVES" in page.data
+    assert b"Is this verdict right?" in page.data and b"mathjax" in page.data
 
 
-def test_web_page_escapes_html():
+def test_web_validates_input_and_escapes_html():
     client = create_app(offline=True).test_client()
-    resp = client.post("/check", data={"statement": "<script>alert(1)</script> planar"})
-    assert b"<script>alert(1)</script>" not in resp.data
+    assert client.post("/jobs", data={"statement": " "}).status_code == 400
+    assert client.post("/jobs", data={"statement": "x" * 2001}).status_code == 400
+    assert client.get("/jobs/nope").status_code == 404
+    resp = client.post("/jobs", data={"statement": "<script>alert(1)</script> planar"})
+    page = wait_for(client, resp.headers["Location"])
+    assert b"<script>alert(1)</script>" not in page.data
+
+
+def test_web_shows_failure_banner():
+    from checker.pipeline import Pipeline
+    from checker.queries import StatementOnlyQueries
+    from tests.test_pipeline import Broken, RejectingJudge
+
+    pipeline = Pipeline(StatementOnlyQueries(), [Broken()], RejectingJudge())
+    client = create_app(offline=True, pipeline=pipeline).test_client()
+    resp = client.post("/jobs", data={"statement": "anything"})
+    page = wait_for(client, resp.headers["Location"])
+    assert b"Check failed" in page.data and b"Problems with this check" in page.data
+
+
+def test_feedback_is_saved(tmp_path, monkeypatch):
+    monkeypatch.setenv("CHECKER_FEEDBACK_FILE", str(tmp_path / "fb.jsonl"))
+    client = create_app(offline=True).test_client()
+    resp = client.post("/feedback", data={"theorem_id": "t-4ct", "label": "proves",
+                                          "verdict_ok": "no", "conjecture": "c"})
+    assert resp.status_code == 200
+    record = json.loads((tmp_path / "fb.jsonl").read_text())
+    assert record["theorem_id"] == "t-4ct" and record["verdict_ok"] is False
+
+
+def test_json_api():
+    client = create_app(offline=True).test_client()
+    assert client.post("/api/check", json={}).status_code == 400
+    data = client.post("/api/check", json={"statement": PLANAR.statement}).get_json()
+    assert data["status"] == "proved" and data["complete"] is True
+    job = client.post("/api/jobs", json={"statement": PLANAR.statement}).get_json()["job"]
+    deadline = time.time() + 5
+    body = client.get(f"/api/jobs/{job}").get_json()
+    while not body["done"] and time.time() < deadline:
+        time.sleep(0.05)
+        body = client.get(f"/api/jobs/{job}").get_json()
+    assert body["report"]["status"] == "proved"
+    assert client.get("/api/jobs/missing").status_code == 404

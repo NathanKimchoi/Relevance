@@ -14,7 +14,14 @@ from pathlib import Path
 
 from checker.cache import DiskCache
 from checker.http import CachedHttpClient
-from checker.interfaces import CitationSource, HttpClient, LLMClient, Retriever, TheoremIndex
+from checker.interfaces import (
+    CandidateExpander,
+    CitationSource,
+    HttpClient,
+    LLMClient,
+    Retriever,
+    TheoremIndex,
+)
 from checker.judge.judge import LLMJudge
 from checker.llm.budget import Budget, CountingLLM
 from checker.llm.client import AnthropicClient, OpenAIClient
@@ -22,6 +29,7 @@ from checker.offline import FakeHttp, FakeLLM
 from checker.pipeline import Pipeline, PipelineConfig
 from checker.queries import LLMQueryGenerator
 from checker.retrieval.citations import CitationRetriever
+from checker.retrieval.dependencies import DependencyExpander
 from checker.retrieval.search import SearchRetriever
 from checker.settings import Settings
 from checker.sources.openalex import OpenAlexCitations
@@ -76,7 +84,8 @@ def build_pipeline(
         cache = DiskCache(
             settings.cache_dir, max_age_days={"openalex": settings.openalex_cache_days}
         )
-        ts_http = CachedHttpClient(cache, "theorem_search")
+        # Theorem Search returned intermittent server errors live: retry longer than default.
+        ts_http = CachedHttpClient(cache, "theorem_search", attempts=5, base_delay=2.0)
         oa_http = CachedHttpClient(cache, "openalex")
         raw_llm = make_llm(settings, cache, budget)
         email = settings.openalex_email
@@ -88,6 +97,9 @@ def build_pipeline(
         SearchRetriever(index),
         CitationRetriever(citations, index, max_citing_papers=settings.max_citing_papers),
     ]
+    expanders: list[CandidateExpander] = []
+    if settings.expand_dependencies and isinstance(index, TheoremSearchIndex):
+        expanders.append(DependencyExpander(index))
     return Pipeline(
         queries=LLMQueryGenerator(llm, n=settings.n_queries),
         retrievers=retrievers,
@@ -95,4 +107,5 @@ def build_pipeline(
         config=config,
         budget=budget,
         llm_meter=llm,
+        expanders=expanders,
     )

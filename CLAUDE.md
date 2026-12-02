@@ -25,6 +25,8 @@ Read ARCHITECTURE.md and src/checker/interfaces.py before changing structure.
 - Cost guard: stop and ask before any run that could exceed `CHECKER_MAX_LLM_CALLS` (500)
   LLM calls. The CLI and eval enforce this; keep it that way.
 - Never create or edit files in `eval/benchmark/` except `demo.json` (human-labelled data).
+  Suggestions go in `eval/drafts/` marked `"needs_verification": true`.
+- A run where something failed must never be reported as "no evidence found" (see status.py).
 
 ## Commands
 - All checks: `pytest && ruff check . && mypy`

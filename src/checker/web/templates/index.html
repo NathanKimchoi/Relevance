@@ -3,7 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+{% if job and not job.done %}<meta http-equiv="refresh" content="2">{% endif %}
 <title>Conjecture checker</title>
+<script>
+  window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']] } };
+</script>
+<script defer src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js"></script>
 <style>
   :root { --ink:#1d1d1b; --quiet:#6b6b66; --line:#ddd9cf; --accent:#2b6cb0; --bg:#fbfaf7; }
   * { box-sizing: border-box; }
@@ -13,18 +18,24 @@
   h1 { font-size: 1.6rem; margin: 0 0 4px; }
   .sub { color: var(--quiet); margin: 0 0 24px; }
   label { display: block; font-weight: 600; margin: 16px 0 6px; }
-  textarea, input { width: 100%; padding: 10px 12px; border: 1px solid var(--line);
+  textarea, input[type=text] { width: 100%; padding: 10px 12px; border: 1px solid var(--line);
                     border-radius: 8px; font: inherit; background: #fff; }
   textarea { min-height: 96px; resize: vertical; }
+  .hint { color: var(--quiet); font-size: .85rem; margin-top: 4px; }
   button { margin-top: 16px; padding: 10px 18px; border: 0; border-radius: 8px;
            background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
-  button[disabled] { opacity: .6; cursor: wait; }
-  .banner { background: #fff7e0; border: 1px solid #ecd9a4; padding: 8px 12px; border-radius: 8px;
-            font-size: .9rem; margin-bottom: 16px; }
+  button.small { margin: 0 6px 0 0; padding: 4px 10px; font-size: .8rem; background: #e8e5dc;
+                 color: var(--ink); font-weight: 500; }
+  .banner { padding: 10px 14px; border-radius: 8px; font-size: .92rem; margin: 16px 0; }
+  .demo { background: #fff7e0; border: 1px solid #ecd9a4; }
+  .bad { background: #fdecea; border: 1px solid #f3b8b1; color: #7a1c13; }
+  .ok { background: #e9f5ec; border: 1px solid #b8dcc2; }
   .error { color: #b42318; }
-  .status { margin-top: 32px; padding: 16px; border-radius: 10px; border: 1px solid var(--line);
+  .status { margin-top: 28px; padding: 16px; border-radius: 10px; border: 1px solid var(--line);
             background: #fff; }
-  .status h2 { margin: 0 0 6px; font-size: 1.25rem; }
+  .status h2 { margin: 0 0 6px; font-size: 1.3rem; }
+  .status.proved h2 { color: #1e6b37; } .status.disproved h2 { color: #9a2a1d; }
+  .status.check_failed h2, .status.incomplete h2 { color: #b42318; }
   .ev { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 16px;
         margin-top: 12px; }
   .tag { display: inline-block; font-size: .75rem; font-weight: 700; letter-spacing: .04em;
@@ -32,52 +43,91 @@
   .tag.partial, .tag.implies { background: #f3efe3; color: #7a5b00; }
   .tag.disproves { background: #fdecea; color: #b42318; }
   blockquote { margin: 10px 0; padding: 8px 12px; border-left: 3px solid var(--line);
-               background: var(--bg); }
+               background: var(--bg); overflow-x: auto; }
   mark { background: #fff1a8; }
   .meta { color: var(--quiet); font-size: .85rem; }
+  h3 { margin: 28px 0 4px; font-size: 1.05rem; }
+  ul.leads { padding-left: 20px; } ul.leads li { margin: 4px 0; }
   details { margin-top: 24px; color: var(--quiet); font-size: .9rem; }
+  .progress { margin-top: 28px; padding: 16px; border-radius: 10px; background: #fff;
+              border: 1px dashed var(--line); }
+  .foot { margin-top: 28px; color: var(--quiet); font-size: .8rem; }
 </style>
 </head>
 <body>
 <main>
   <h1>Conjecture checker</h1>
   <p class="sub">Has this been proved? Searches the literature and judges each related theorem.</p>
-  {% if offline %}<div class="banner">Offline demo mode: results come from built-in demo data,
-    not real papers.</div>{% endif %}
+  {% if offline %}<div class="banner demo">Offline demo mode: results come from built-in demo data,
+    not real papers, and the judge is scripted.</div>{% endif %}
 
-  <form method="post" action="/check" onsubmit="this.querySelector('button').disabled=true;
-        this.querySelector('button').textContent='Checking… this can take a minute';">
-    <label for="statement">Conjecture</label>
-    <textarea id="statement" name="statement" required
+  <form method="post" action="/jobs">
+    <label for="statement">Conjecture or lemma</label>
+    <textarea id="statement" name="statement" required maxlength="2000"
       placeholder="e.g. Every even integer greater than 2 is the sum of two primes.">{{ form.get('statement', '') }}</textarea>
-    <label for="source">Paper that stated it (optional: DOI, arXiv ID or title)</label>
-    <input id="source" name="source" value="{{ form.get('source', '') }}"
-      placeholder="Helps find later papers that cite it">
+    <div class="hint">Plain English works best. LaTeX like $\chi(G) \le 4$ is fine.</div>
+    <label for="source">Paper that stated it (optional)</label>
+    <input type="text" id="source" name="source" maxlength="500" value="{{ form.get('source', '') }}"
+      placeholder="DOI, arXiv ID or title">
+    <div class="hint">Strongly recommended: lets the checker read papers that cite it.</div>
     <button type="submit">Check</button>
     {% if error %}<p class="error">{{ error }}</p>{% endif %}
   </form>
 
-  {% if report %}
-  <section class="status">
+  {% if job and not job.done %}
+  <section class="progress">
+    <strong>Checking…</strong> {{ job.stage }}.
+    <div class="meta">This page refreshes by itself. A check usually takes one to a few minutes.</div>
+  </section>
+  {% endif %}
+
+  {% if job and job.report %}{% set report = job.report %}
+  {% if request.args.get('thanks') %}<div class="banner ok">Thanks, your feedback was saved.</div>{% endif %}
+  <section class="status {{ report.status.value }}">
     <h2>{{ status_text[report.status.value] }}</h2>
     <p>{{ report.summary }}</p>
   </section>
+  {% set issues = problems(report) %}
+  {% if issues %}<div class="banner bad"><strong>Problems with this check:</strong>
+    <ul>{% for p in issues %}<li>{{ p }}</li>{% endfor %}</ul></div>{% endif %}
 
   {% for e in report.evidence %}
   <article class="ev">
     <span class="tag {{ e.verdict.label.value }}">{{ e.verdict.label.value | upper }}</span>
-    <span class="meta">confidence {{ '%.2f' % e.verdict.confidence }}</span>
+    <span class="meta">{{ confidence_words(e.verdict.confidence) }} confidence
+      ({{ '%.2f' % e.verdict.confidence }})</span>
     <div class="meta" style="margin-top:6px">
       {% if e.candidate.name %}{{ e.candidate.name }}, {% endif %}
       <em>{{ e.candidate.paper.title if e.candidate.paper else 'unknown paper' }}</em>
       {% if e.candidate.paper and e.candidate.paper.year %}({{ e.candidate.paper.year }}){% endif %}
-      {% if e.candidate.link %}&middot; <a href="{{ e.candidate.link }}" rel="noopener">source</a>{% endif %}
+      {% set link = safe_link(e.candidate.link) %}
+      {% if link %}&middot; <a href="{{ link }}" rel="noopener noreferrer">open paper</a>{% endif %}
+      <br>{{ paper_facts(e.candidate) | join(' · ') }}
     </div>
     <blockquote>{{ e.candidate.body }}</blockquote>
     <div><strong>Key phrase:</strong> <mark>{{ e.verdict.quote }}</mark></div>
     <div><strong>Why:</strong> {{ e.verdict.justification }}</div>
+    <form method="post" action="/feedback" style="margin-top:10px">
+      <input type="hidden" name="job" value="{{ job.id }}">
+      <input type="hidden" name="conjecture" value="{{ report.conjecture.statement }}">
+      <input type="hidden" name="theorem_id" value="{{ e.candidate.theorem_id }}">
+      <input type="hidden" name="label" value="{{ e.verdict.label.value }}">
+      <span class="meta">Is this verdict right?</span>
+      <button class="small" name="verdict_ok" value="yes">Yes</button>
+      <button class="small" name="verdict_ok" value="no">No</button>
+    </form>
   </article>
   {% endfor %}
+
+  {% if report.leads %}
+  <h3>Papers to check by hand</h3>
+  <p class="meta">These cite the source paper but aren't in the theorem index (often journal-only),
+    so their theorems weren't read. A resolution may be among them.</p>
+  <ul class="leads">{% for w in report.leads %}
+    <li>{% set link = safe_link(w.link) %}{% if link %}<a href="{{ link }}" rel="noopener noreferrer">{{ w.title }}</a>{% else %}{{ w.title }}{% endif %}
+      <span class="meta">{% if w.year %}{{ w.year }}{% endif %}{% if w.venue %} · {{ w.venue }}{% endif %}{% if w.cited_by_count is not none %} · {{ w.cited_by_count }} citations{% endif %}</span></li>
+  {% endfor %}</ul>
+  {% endif %}
 
   <details>
     <summary>Run details</summary>
@@ -86,8 +136,8 @@
        unrelated {{ report.stats.unrelated }}, LLM calls {{ report.stats.llm_calls }}.</p>
     {% for n in report.stats.notes %}<p>Note: {{ n }}</p>{% endfor %}
     {% for err in report.stats.errors %}<p class="error">Error: {{ err }}</p>{% endfor %}
-    <p>Verdicts are LLM judgements. Always check the evidence.</p>
   </details>
+  <p class="foot">{{ disclaimer }}</p>
   {% endif %}
 </main>
 </body>

@@ -1,36 +1,63 @@
 # Benchmark and evaluation
 
-The benchmark is labelled by people. Claude must not create or edit files here, except
-that `demo.json` exists so the harness can be tested offline.
+The benchmark is labelled by people. Claude must not create or edit files in `benchmark/`,
+except `demo.json`, which exists so the harness can be tested offline.
+
+`drafts/first_test_set.json` is an **unverified** starting point (8 conjectures chosen to
+probe different failure modes). Two people check each item against the papers, then copy it
+into `benchmark/`.
 
 ## File format
 
-Each `eval/benchmark/*.json` file holds `{"items": [...]}`. One item per conjecture:
+Each `benchmark/*.json` file holds `{"items": [...]}`. One item per conjecture:
 
 | Field | Meaning |
 | --- | --- |
-| `id` | Unique, stable ID, e.g. `erdos-123` |
+| `id` | Unique, stable ID, e.g. `kahn-kalai` |
 | `split` | `dev` (for tuning) or `test` (only for final numbers) |
 | `statement` | The conjecture in plain English, as a user would type it |
-| `source` | Title or DOI of the paper that stated it, or `null` |
-| `expected_status` | `resolved`, `partially_resolved` or `no_evidence_found` |
-| `gold` | Theorems that bear on it: `theorem_id` (Theorem Search ID if known), `paper_title`, `label` (`proves`, `disproves`, `implies`, `partial`) |
-| `resolved_on` | Optional date the resolution appeared, to check for LLM training-data contamination |
-| `labellers` | Optional initials of the two people who labelled it |
+| `source` | DOI, arXiv ID or title of the paper that stated it, or `null` |
+| `expected_status` | `proved`, `disproved`, `conflicting`, `partially_resolved` or `no_evidence_found` |
+| `gold` | Papers that bear on it: `{"paper": {"arxiv_id", "doi", "title"}, "label"}` with label `proves`, `disproves`, `implies` or `partial`. Give an arXiv ID whenever there is one; titles must match exactly (after removing case and punctuation) |
+| `resolved_on` | Date the resolution first appeared (YYYY-MM-DD), for the contamination split |
+| `labellers` | Initials of the two people who labelled it |
+
+The loader rejects the old ambiguous status `resolved` and gold entries without any paper
+identifier.
 
 ## Labelling rules
 
-1. Two people label each item independently, then compare. Record disagreements.
-2. Include still-open conjectures (`no_evidence_found`) and partial results, not only solved ones.
-3. Prefer conjectures resolved after the LLM's training cutoff, so the model can't answer from memory.
+1. Two people label each item independently, then run
+   `python -m eval.review agreement a.json b.json` and discuss every disagreement.
+2. Include still-open conjectures and partial results, not only solved ones, and some false
+   conjectures (expected `disproved`).
+3. Prefer conjectures resolved after the judge model's training cutoff (set
+   `CHECKER_LLM_CUTOFF`), so the model can't answer from memory. The report splits accuracy
+   into before/after the cutoff.
 
-## Metrics reported by `python -m eval.run_eval`
+## Running
 
-- **Status accuracy:** share of conjectures whose overall status is right.
-- **Retrieval recall:** share of conjectures with gold theorems where at least one gold theorem
-  (or a theorem from a gold paper) was among the candidates.
-- **Judge accuracy:** for gold theorems that reached the judge, share labelled correctly,
-  plus precision and recall per label.
+```
+python -m eval.run_eval --split dev                 # live; refuses if over the cost limit
+python -m eval.run_eval --split dev --offline       # demo world
+python -m eval.run_eval --resume eval/results/X.jsonl   # continue a stopped run
+python -m eval.review export eval/results/X.json --out review.csv   # verdicts for human review
+```
 
-Every rate has a 95% Wilson confidence interval: with small benchmarks the interval is wide,
-so compare versions only when intervals clearly separate.
+Every conjecture's result is appended to `results/<time>-live.jsonl` as soon as it finishes.
+
+## Metrics
+
+All rates have 95% Wilson confidence intervals: with 20 items an interval is about ±20
+points, so compare versions only when intervals clearly separate.
+
+- **Status accuracy:** right overall status, over runs where every source worked. Runs with
+  failures are counted separately ("runs with failures"), never as correct.
+- **Paper recall:** a gold paper was among all candidates (did retrieval find it at all?).
+- **Recall@k, MRR:** how early the first gold paper appears in the order sent to the judge
+  (did the gate put it in front of the judge?).
+- **Recall by path:** found by `search`, `citation` or `dependency`, to see which path works.
+- **Judge accuracy:** for gold papers that were judged, the best verdict among that paper's
+  statements matches the gold label. "Gold papers found but not judged" counts those the gate
+  or an error kept from the judge.
+- **Contamination split:** status accuracy before vs after the judge's training cutoff.

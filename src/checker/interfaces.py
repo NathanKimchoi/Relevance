@@ -10,7 +10,8 @@ place that decides which implementation is used.
     TheoremIndex    query -> candidate theorems     TheoremExtractor paper -> statements
     CitationSource  paper -> papers citing it       SloganWriter     statement -> plain English
     Retriever       conjecture -> candidates        Embedder         text -> vector
-    Judge           (conjecture, theorem) -> label  VectorStore      vectors -> nearest ids
+    CandidateExpander  candidates -> more candidates VectorStore      vectors -> nearest ids
+    Judge           (conjecture, theorem) -> label
 
 Today, TheoremIndex is the Theorem Search API (sources/theorem_search.py). The index side
 already has first working versions (index/), and `index.local_index.LocalIndex` is a
@@ -97,6 +98,26 @@ class Retriever(Protocol):
     name: str
 
     def retrieve(self, conjecture: Conjecture, queries: list[str]) -> RetrievalResult: ...
+
+
+class StatementGraph(Protocol):
+    """Theorem dependency links: what a statement uses, and what uses it.
+
+    Implementation: sources.theorem_search.TheoremSearchIndex (GET /graph/statement/{id}).
+    """
+
+    def neighbours(self, statement_id: str, retrieved_by: str) -> list[Candidate]: ...
+
+
+class CandidateExpander(Protocol):
+    """Adds candidates related to ones already found (e.g. via the dependency graph).
+
+    Runs after the retrievers, before the gate. Optional; see retrieval/dependencies.py.
+    """
+
+    name: str
+
+    def expand(self, conjecture: Conjecture, found: list[Candidate]) -> RetrievalResult: ...
 
 
 class Judge(Protocol):
