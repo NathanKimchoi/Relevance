@@ -1,4 +1,4 @@
-"""Cost guard: cap the number of real (uncached) LLM calls in one run."""
+"""Cost guard: cap the number of real (uncached) LLM calls per pipeline run."""
 
 from __future__ import annotations
 
@@ -10,15 +10,16 @@ class BudgetExceeded(RuntimeError):
 
 
 class Budget:
+    """Counts real LLM calls. The pipeline resets it at the start of each run."""
+
     def __init__(self, max_calls: int | None = None) -> None:
         if max_calls is None:
             max_calls = int(os.environ.get("CHECKER_MAX_LLM_CALLS", "500"))
         self.max_calls = max_calls
         self.calls = 0
 
-    @property
-    def remaining(self) -> int:
-        return self.max_calls - self.calls
+    def reset(self) -> None:
+        self.calls = 0
 
     def charge(self) -> None:
         if self.calls >= self.max_calls:
@@ -27,3 +28,16 @@ class Budget:
                 "Raise CHECKER_MAX_LLM_CALLS only after checking the expected cost."
             )
         self.calls += 1
+
+
+class CountingLLM:
+    """Wraps an LLM client and counts every request, cached or not (for run statistics)."""
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+        self.model = getattr(inner, "model", "unknown")
+        self.calls = 0
+
+    def complete(self, system: str, prompt: str, max_tokens: int = 1024) -> str:
+        self.calls += 1
+        return self.inner.complete(system, prompt, max_tokens)

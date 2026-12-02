@@ -50,7 +50,7 @@
     <label for="statement">Conjecture</label>
     <textarea id="statement" name="statement" required
       placeholder="e.g. Every even integer greater than 2 is the sum of two primes.">{{ form.get('statement', '') }}</textarea>
-    <label for="source">Paper that stated it (optional: title or DOI)</label>
+    <label for="source">Paper that stated it (optional: DOI, arXiv ID or title)</label>
     <input id="source" name="source" value="{{ form.get('source', '') }}"
       placeholder="Helps find later papers that cite it">
     <button type="submit">Check</button>

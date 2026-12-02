@@ -1,0 +1,37 @@
+% year: 2022
+% Hand-written test fixture in the style of an arXiv paper (not the real paper's text).
+\documentclass{amsart}
+\newtheorem{thm}{Theorem}[section]
+\newtheorem{lem}[thm]{Lemma}
+\newtheorem{cor}[thm]{Corollary}
+\newtheorem*{mainthm}{Main Theorem}
+\newtheorem{defn}[thm]{Definition}
+\newcommand{\chr}{\chi}
+\title{Another proof of the four colour theorem:
+  discharging a minimal counterexample}
+\begin{document}
+\begin{abstract}
+We give a new proof that planar graphs are four colourable.
+\end{abstract}
+\maketitle
+\section{Introduction}
+A graph $G$ is \emph{planar} if it can be drawn in the plane without crossings.
+We write $\chr(G)$ for the chromatic number of $G$.
+\begin{mainthm}[Four colour theorem]
+Every planar graph $G$ satisfies $\chr(G) \leq 4$.
+\end{mainthm}
+\section{Reducible configurations}
+\begin{defn}
+A configuration is \emph{reducible} if it cannot appear in a minimal counterexample.
+\end{defn}
+\begin{lem}\label{lem:degree}
+Every planar graph has a vertex of degree at most five.
+\end{lem}
+% \begin{lem} A commented-out lemma that must be ignored. \end{lem}
+\begin{lem}
+Let
+\end{lem}
+\begin{cor}
+Every planar graph is $5$-colourable.
+\end{cor}
+\end{document}

@@ -1,71 +1,143 @@
-"""Command line: `checker check "..."` and `checker search "..."`."""
+"""Command line.
+
+    checker check "<conjecture>" [--source DOI|arXiv|title] [--offline] [--index-file F]
+    checker search "<query>" [--offline] [--index-file F]
+    checker index build <folder of .tex files> --out index.json [--slogans plain|llm]
+"""
 
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
-from checker.config import build_pipeline, load_dotenv
 from checker.models import Conjecture
 from checker.pipeline import PipelineConfig
 from checker.report import to_json, to_markdown
+from checker.settings import Settings, load_dotenv
+from checker.wiring import build_pipeline, make_index
+
+MAX_STATEMENT_CHARS = 2000
 
 
-def _cmd_check(args: argparse.Namespace) -> int:
-    config = PipelineConfig(max_candidates=args.max_candidates)
-    pipeline = build_pipeline(offline=args.offline, config=config)
+def _err(message: str) -> None:
+    print(message, file=sys.stderr)
+
+
+def _cmd_check(args: argparse.Namespace, settings: Settings) -> int:
+    statement = args.statement.strip()
+    if not statement or len(statement) > MAX_STATEMENT_CHARS:
+        _err(f"The conjecture must be 1 to {MAX_STATEMENT_CHARS} characters.")
+        return 2
+    pipeline = build_pipeline(
+        settings,
+        offline=args.offline,
+        index_file=args.index_file,
+        config=PipelineConfig(max_candidates=args.max_candidates),
+    )
     estimate = pipeline.estimate_llm_calls()
-    limit = int(os.environ.get("CHECKER_MAX_LLM_CALLS", "500"))
-    print(f"Up to {estimate} LLM calls for this conjecture (cached calls are free).",
-          file=sys.stderr)
-    if estimate > limit:
-        print(f"That exceeds CHECKER_MAX_LLM_CALLS={limit}. Lower --max-candidates "
-              "or raise the limit deliberately.", file=sys.stderr)
+    _err(f"Up to {estimate} LLM calls for this conjecture (cached calls are free).")
+    if estimate > settings.max_llm_calls:
+        _err(f"That exceeds CHECKER_MAX_LLM_CALLS={settings.max_llm_calls}. Lower "
+             "--max-candidates or raise the limit deliberately.")
         return 2
 
-    report = pipeline.run(Conjecture(args.statement, source=args.source))
-    text = to_json(report) if args.json else to_markdown(report)
+    result = pipeline.run(Conjecture(statement, source=args.source))
+    text = to_json(result.report) if args.json else to_markdown(result.report)
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(text)
-        print(f"Report written to {args.out}", file=sys.stderr)
+        _err(f"Report written to {args.out}")
     else:
         print(text)
     return 0
 
 
-def _cmd_search(args: argparse.Namespace) -> int:
-    pipeline = build_pipeline(offline=args.offline)
-    retriever = pipeline.retrievers[0]
-    for c in retriever.retrieve(Conjecture(args.query), [args.query]):
+def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
+    from checker.interfaces import HttpClient
+
+    http: HttpClient
+    if args.offline or args.index_file:
+        from checker.offline import FakeHttp
+
+        http = FakeHttp()
+    else:
+        from checker.cache import DiskCache
+        from checker.http import CachedHttpClient
+
+        http = CachedHttpClient(DiskCache(settings.cache_dir), "theorem_search")
+    index = make_index(settings, http, args.index_file)
+    for c in index.search(args.query, n_results=args.n):
         paper = c.paper.title if c.paper else "?"
-        print(f"{c.score:.3f}  {c.theorem_id}  {paper}\n       {c.body[:160]}")
+        print(f"{c.score:.3f}  {c.theorem_type or '':<11} {paper}\n       {c.body[:160]}")
+    return 0
+
+
+def _cmd_index_build(args: argparse.Namespace, settings: Settings) -> int:
+    from checker.index.build import IndexBuilder
+    from checker.index.embed import HashingEmbedder
+    from checker.index.extract import LatexTheoremExtractor
+    from checker.index.slogans import LLMSloganWriter, PlainSloganWriter
+    from checker.index.sources import DirectoryPaperSource
+    from checker.interfaces import SloganWriter
+
+    writer: SloganWriter
+    if args.slogans == "llm":
+        from checker.cache import DiskCache
+        from checker.llm.budget import Budget
+        from checker.wiring import make_llm
+
+        writer = LLMSloganWriter(make_llm(settings, DiskCache(settings.cache_dir), Budget(10**9)))
+    else:
+        writer = PlainSloganWriter()
+    builder = IndexBuilder(LatexTheoremExtractor(), writer, HashingEmbedder(dim=args.dim))
+    index, report = builder.build(DirectoryPaperSource(args.folder).papers())
+    index.save(args.out)
+    _err(f"Indexed {report.statements} statements from {report.papers} papers -> {args.out}")
+    if report.papers_without_statements:
+        _err(f"No statements found in: {', '.join(report.papers_without_statements)}")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     load_dotenv()
-    parser = argparse.ArgumentParser(prog="checker", description=__doc__)
+    settings = Settings.from_env()
+    parser = argparse.ArgumentParser(prog="checker", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
 
     check = sub.add_parser("check", help="check whether a conjecture has been settled")
     check.add_argument("statement", help="the conjecture, in plain English")
-    check.add_argument("--source", help="title or DOI of the paper that stated it")
+    check.add_argument("--source", help="DOI, arXiv ID or title of the paper that stated it")
     check.add_argument("--offline", action="store_true", help="use the built-in demo data")
+    check.add_argument("--index-file", help="use our own index (built with `index build`)")
     check.add_argument("--json", action="store_true", help="output JSON instead of Markdown")
     check.add_argument("--out", help="write the report to this file")
     check.add_argument("--max-candidates", type=int, default=30)
     check.set_defaults(func=_cmd_check)
 
-    search = sub.add_parser("search", help="raw Theorem Search results for a query")
+    search = sub.add_parser("search", help="raw theorem search results for a query")
     search.add_argument("query")
+    search.add_argument("-n", type=int, default=10)
     search.add_argument("--offline", action="store_true")
+    search.add_argument("--index-file")
     search.set_defaults(func=_cmd_search)
 
+    index = sub.add_parser("index", help="build our own index")
+    index_sub = index.add_subparsers(dest="index_command", required=True)
+    build = index_sub.add_parser("build", help="index every .tex file in a folder")
+    build.add_argument("folder")
+    build.add_argument("--out", required=True)
+    build.add_argument("--slogans", choices=["plain", "llm"], default="plain")
+    build.add_argument("--dim", type=int, default=512)
+    build.set_defaults(func=_cmd_index_build)
+
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args, settings)
+    except RuntimeError as exc:  # setup problems, e.g. a missing API key
+        _err(f"Error: {exc}")
+        return 2
 
 
 if __name__ == "__main__":

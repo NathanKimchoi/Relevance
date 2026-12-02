@@ -9,7 +9,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.5"]
+dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10", "types-requests"]
 
 [project.scripts]
 checker = "checker.cli:main"
@@ -34,3 +34,8 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+files = ["src", "eval", "tests"]
+ignore_missing_imports = true
+check_untyped_defs = true

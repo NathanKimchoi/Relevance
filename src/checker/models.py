@@ -1,4 +1,8 @@
-"""Core data classes shared by every part of the pipeline."""
+"""Data classes shared by every part of the system.
+
+Everything that moves between components is one of these plain dataclasses, so any
+component can be replaced as long as it produces and consumes the same types.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +17,7 @@ class Label(StrEnum):
 
     PROVES = "proves"
     DISPROVES = "disproves"
-    IMPLIES = "implies"  # implies the conjecture only together with other known results
+    IMPLIES = "implies"  # implies it only together with other known results
     PARTIAL = "partial"  # special case, weaker form, or bound
     UNRELATED = "unrelated"
 
@@ -26,11 +30,17 @@ class Status(StrEnum):
     NO_EVIDENCE = "no_evidence_found"
 
 
+# ---------------------------------------------------------------- inputs
+
+
 @dataclass
 class Conjecture:
     statement: str
     source: str | None = None  # title, DOI or arXiv ID of the paper that stated it
     id: str | None = None
+
+
+# ---------------------------------------------------------------- papers and theorems
 
 
 @dataclass
@@ -48,7 +58,37 @@ class Paper:
     def from_dict(cls, data: dict[str, Any] | None) -> Paper | None:
         if not data:
             return None
-        return cls(**{k: data.get(k) for k in cls.__dataclass_fields__})
+        return cls(
+            title=str(data.get("title") or ""),
+            id=data.get("id"),
+            year=data.get("year"),
+            link=data.get("link"),
+            source=data.get("source"),
+            primary_category=data.get("primary_category"),
+            citations=data.get("citations"),
+            journal_published=data.get("journal_published"),
+        )
+
+
+@dataclass
+class PaperRef:
+    """A paper as listed by a theorem index (enough to fetch its statements)."""
+
+    id: str
+    title: str
+    arxiv_id: str | None = None
+
+
+@dataclass
+class Work:
+    """A paper as known to a citation source (OpenAlex, Semantic Scholar...)."""
+
+    id: str
+    title: str
+    year: int | None = None
+    doi: str | None = None
+    arxiv_id: str | None = None
+    cited_by_count: int | None = None
 
 
 @dataclass
@@ -63,14 +103,36 @@ class Candidate:
     link: str | None = None
     paper: Paper | None = None
     score: float = 0.0
-    retrieved_by: list[str] = field(default_factory=list)  # e.g. ["search:<query>", "citation"]
+    retrieved_by: list[str] = field(default_factory=list)  # e.g. ["search:<q>", "citation:W1"]
+
+    @property
+    def found_by_citation(self) -> bool:
+        return any(tag.startswith("citation") for tag in self.retrieved_by)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Candidate:
-        fields = {k: data.get(k) for k in cls.__dataclass_fields__ if k != "paper"}
-        fields["retrieved_by"] = list(data.get("retrieved_by") or [])
-        fields["score"] = float(data.get("score") or 0.0)
-        return cls(paper=Paper.from_dict(data.get("paper")), **fields)
+        return cls(
+            theorem_id=str(data["theorem_id"]),
+            body=str(data.get("body") or ""),
+            name=data.get("name"),
+            slogan=data.get("slogan"),
+            theorem_type=data.get("theorem_type"),
+            link=data.get("link"),
+            paper=Paper.from_dict(data.get("paper")),
+            score=float(data.get("score") or 0.0),
+            retrieved_by=list(data.get("retrieved_by") or []),
+        )
+
+
+@dataclass
+class RetrievalResult:
+    """What a retriever returns: candidates plus plain-language notes for the report."""
+
+    candidates: list[Candidate] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------- judgement and report
 
 
 @dataclass
@@ -85,12 +147,12 @@ class Verdict:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Verdict:
         return cls(
-            candidate_id=data["candidate_id"],
+            candidate_id=str(data["candidate_id"]),
             label=Label(data["label"]),
-            justification=data["justification"],
-            quote=data["quote"],
+            justification=str(data["justification"]),
+            quote=str(data["quote"]),
             confidence=float(data["confidence"]),
-            prompt_version=data["prompt_version"],
+            prompt_version=str(data["prompt_version"]),
         )
 
 
@@ -117,12 +179,29 @@ class RunStats:
 
 @dataclass
 class Report:
+    """What users see. Only related evidence is listed; counts of the rest are in stats."""
+
     conjecture: Conjecture
     status: Status
     summary: str
     evidence: list[Evidence]
     stats: RunStats
-    created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds"))
+    created_at: str = field(
+        default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
+    )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+@dataclass
+class RunResult:
+    """Everything one pipeline run produced, for evaluation and debugging.
+
+    `report` is what users see; `candidates` is every merged candidate before the gate;
+    `judged` is every judged candidate, including those labelled unrelated.
+    """
+
+    report: Report
+    candidates: list[Candidate]
+    judged: list[Evidence]
