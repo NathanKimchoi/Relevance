@@ -1,0 +1,36 @@
+[project]
+name = "conjecture-checker"
+version = "0.1.0"
+description = "Find theorems that may settle a math conjecture and judge each one."
+requires-python = ">=3.11"
+dependencies = [
+    "requests>=2.31",
+    "flask>=3.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.5"]
+
+[project.scripts]
+checker = "checker.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+checker = ["judge/prompts/*.md", "web/templates/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
